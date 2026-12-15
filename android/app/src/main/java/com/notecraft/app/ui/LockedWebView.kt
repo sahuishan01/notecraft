@@ -1,10 +1,18 @@
 package com.notecraft.app.ui
 
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.net.http.SslError
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -15,15 +23,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -42,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.notecraft.app.R
@@ -64,6 +79,8 @@ fun LockedWebView(
     var retryNonce by remember { mutableIntStateOf(0) }
     var checkOutcome by remember(config, retryNonce) { mutableStateOf<PinVerifyOutcome?>(null) }
     var blockedNotice by remember { mutableStateOf<String?>(null) }
+    var webLoadError by remember { mutableStateOf<String?>(null) }
+    var pageProgress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var updating by remember { mutableStateOf(false) }
@@ -73,6 +90,7 @@ fun LockedWebView(
 
     LaunchedEffect(config, retryNonce) {
         checkOutcome = null
+        webLoadError = null
         val outcome = withContext(Dispatchers.IO) {
             TlsPinVerifier.verifyPinnedOriginDetailed(config.serverUrl, config.spkiPin)
         }
@@ -102,12 +120,13 @@ fun LockedWebView(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF242926))
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -121,9 +140,22 @@ fun LockedWebView(
                     color = Color(0xFFA3ABA4),
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(onClick = {
+                    webLoadError = null
+                    val wv = webViewRef
+                    if (wv != null && checkOutcome is PinVerifyOutcome.Verified) {
+                        wv.loadUrl(config.serverUrl)
+                    } else {
+                        retryNonce += 1
+                    }
+                }) {
+                    Text("Reload", color = Color(0xFFA3ABA4))
+                }
                 TextButton(onClick = onOpenSettings) {
                     Text("Server", color = Color(0xFF84AC97))
                 }
@@ -133,6 +165,15 @@ fun LockedWebView(
                     }
                 }
             }
+        }
+
+        if (checkOutcome is PinVerifyOutcome.Verified && pageProgress in 1..99) {
+            LinearProgressIndicator(
+                progress = { pageProgress / 100f },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = Color(0xFF84AC97),
+                trackColor = Color(0xFF242926),
+            )
         }
 
         if (blockedNotice != null) {
@@ -307,6 +348,14 @@ fun LockedWebView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                )
+                                setBackgroundColor(android.graphics.Color.parseColor("#1D211F"))
+                                isFocusable = true
+                                isFocusableInTouchMode = true
+
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.allowFileAccess = false
@@ -323,17 +372,90 @@ fun LockedWebView(
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
 
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                        pageProgress = newProgress
+                                    }
+
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                                        if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                            blockedNotice = "Web console error: ${consoleMessage.message()}"
+                                        }
+                                        return true
+                                    }
+
+                                    override fun onJsAlert(
+                                        view: WebView,
+                                        url: String,
+                                        message: String,
+                                        result: JsResult,
+                                    ): Boolean {
+                                        AlertDialog.Builder(ctx)
+                                            .setMessage(message)
+                                            .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                                            .setOnCancelListener { result.cancel() }
+                                            .show()
+                                        return true
+                                    }
+
+                                    override fun onJsConfirm(
+                                        view: WebView,
+                                        url: String,
+                                        message: String,
+                                        result: JsResult,
+                                    ): Boolean {
+                                        AlertDialog.Builder(ctx)
+                                            .setMessage(message)
+                                            .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
+                                            .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
+                                            .setOnCancelListener { result.cancel() }
+                                            .show()
+                                        return true
+                                    }
+                                }
+
                                 webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(
+                                        view: WebView,
+                                        url: String?,
+                                        favicon: android.graphics.Bitmap?,
+                                    ) {
+                                        webLoadError = null
+                                    }
+
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView,
                                         request: WebResourceRequest,
                                     ): Boolean {
                                         val url = request.url.toString()
+                                        if (url == "about:blank" && !request.isForMainFrame) {
+                                            return false
+                                        }
                                         if (TlsPinVerifier.isSameOriginUrl(url, config.serverUrl)) {
                                             return false
                                         }
                                         blockedNotice = "Blocked external navigation: ${request.url.host ?: url}"
                                         return true
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                        error: WebResourceError,
+                                    ) {
+                                        if (request.isForMainFrame) {
+                                            webLoadError = "Page load failed (${error.errorCode}): ${error.description}"
+                                        }
+                                    }
+
+                                    override fun onReceivedHttpError(
+                                        view: WebView,
+                                        request: WebResourceRequest,
+                                        errorResponse: WebResourceResponse,
+                                    ) {
+                                        if (request.isForMainFrame && errorResponse.statusCode >= 400) {
+                                            webLoadError = "Server returned HTTP ${errorResponse.statusCode}"
+                                        }
                                     }
 
                                     override fun onReceivedSslError(
@@ -346,12 +468,63 @@ fun LockedWebView(
                                             "WebView SSL handshake rejected (code ${error.primaryError}).",
                                         )
                                     }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView,
+                                        detail: RenderProcessGoneDetail,
+                                    ): Boolean {
+                                        webLoadError = "Web renderer stopped (crashed=${detail.didCrash()}). Tap Reload."
+                                        return true
+                                    }
                                 }
+
+                                setDownloadListener { url, _, _, _, _ ->
+                                    blockedNotice = if (url.startsWith("blob:") || url.startsWith("data:")) {
+                                        "Browser file export (${url.substringBefore(':')}) is unsupported in pinned WebView; open in browser to save files."
+                                    } else {
+                                        "Blocked download outside WebView."
+                                    }
+                                }
+
                                 loadUrl(config.serverUrl)
                                 webViewRef = this
                             }
                         },
                     )
+
+                    if (webLoadError != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0xFF1D211F))
+                                .padding(24.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "Unable to Load Workspace",
+                                color = Color(0xFFDC8A82),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = webLoadError!!,
+                                color = Color(0xFFA3ABA4),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Button(
+                                onClick = {
+                                    webLoadError = null
+                                    webViewRef?.loadUrl(config.serverUrl)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF84AC97),
+                                    contentColor = Color(0xFF16201B),
+                                ),
+                            ) {
+                                Text("Reload Page")
+                            }
+                        }
+                    }
                 }
             }
         }

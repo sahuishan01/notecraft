@@ -1,6 +1,6 @@
 import type { PluginDefinition } from '../../sdk';
 import { manifest } from './manifest';
-import { WhiteboardEditor } from './WhiteboardEditor';
+import { LazyWhiteboardEditor } from './LazyWhiteboardEditor';
 
 export const pluginWhiteboard: PluginDefinition = {
   manifest,
@@ -14,7 +14,7 @@ export const pluginWhiteboard: PluginDefinition = {
         elements: [],
         appState: { viewBackgroundColor: '#1d211f', gridSize: null },
       },
-      Editor: WhiteboardEditor,
+      Editor: LazyWhiteboardEditor,
     });
 
     host.registerCommand({
