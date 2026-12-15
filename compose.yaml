@@ -1,0 +1,15 @@
+services:
+  notecraft:
+    build:
+      context: .
+      dockerfile: Containerfile
+    container_name: notecraft
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8150:8150"
+    volumes:
+      - ./data:/data
+    environment:
+      BIND_ADDR: "0.0.0.0:8150"
+      DATABASE_URL: "sqlite:///data/notecraft.db?mode=rwc"
+      STATIC_DIR: "/app/web/dist"

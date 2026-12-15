@@ -1,0 +1,126 @@
+:root {
+  --nc-bg: #0f1115 !important;
+  --nc-surface: #171a21 !important;
+  --nc-surface-2: #1f242e !important;
+  --nc-border: #2b3240 !important;
+  --nc-text: #e6eaf2 !important;
+  --nc-text-muted: #939eb4 !important;
+  --nc-accent: #5b8cff !important;
+  --nc-accent-soft: rgba(91, 140, 255, 0.14) !important;
+  --nc-success: #3ecf8e !important;
+  --nc-danger: #f06565 !important;
+  --nc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  --nc-font-mono: 'Space Mono', ui-monospace, SFMono-Regular, monospace !important;
+  --nc-radius: 6px !important;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--nc-bg);
+  color: var(--nc-text);
+  font-family: var(--nc-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.nc-mono-label {
+  font-family: var(--nc-font-mono) !important;
+  font-size: 11px !important;
+  letter-spacing: 0.06em !important;
+  text-transform: uppercase !important;
+  color: var(--nc-text-muted) !important;
+}
+
+.nc-btn {
+  background: var(--nc-surface-2);
+  color: var(--nc-text);
+  border: 1px solid var(--nc-border);
+  border-radius: var(--nc-radius);
+  padding: 6px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nc-btn:hover {
+  border-color: var(--nc-accent);
+}
+
+.nc-btn-primary {
+  background: var(--nc-accent);
+  border-color: var(--nc-accent);
+  color: #ffffff;
+}
+
+.nc-input,
+.nc-select {
+  background: var(--nc-bg);
+  color: var(--nc-text);
+  border: 1px solid var(--nc-border);
+  border-radius: var(--nc-radius);
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.nc-input:focus,
+.nc-select:focus {
+  outline: none;
+  border-color: var(--nc-accent);
+}
+
+/* TipTap editor styling */
+.nc-tiptap .ProseMirror {
+  outline: none;
+  min-height: 360px;
+  padding: 8px 0;
+}
+
+.nc-tiptap .ProseMirror h1,
+.nc-tiptap .ProseMirror h2,
+.nc-tiptap .ProseMirror h3 {
+  margin-top: 1.2em;
+  margin-bottom: 0.4em;
+}
+
+.nc-tiptap .ProseMirror pre {
+  background: var(--nc-surface-2);
+  border: 1px solid var(--nc-border);
+  border-radius: var(--nc-radius);
+  padding: 10px 12px;
+  font-family: var(--nc-font-mono);
+  font-size: 12.5px;
+  overflow-x: auto;
+}
+
+.nc-tiptap .ProseMirror blockquote {
+  border-left: 3px solid var(--nc-accent);
+  margin: 8px 0;
+  padding-left: 12px;
+  color: var(--nc-text-muted);
+}
+
+.nc-tiptap ul[data-type='taskList'] {
+  list-style: none;
+  padding: 0;
+}
+
+.nc-tiptap ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.nc-tiptap ul[data-type='taskList'] li > label {
+  margin-top: 2px;
+}

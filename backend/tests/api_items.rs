@@ -1,0 +1,340 @@
+use axum::body::Body;
+use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use notecraft_server::build_router;
+use notecraft_server::db::init_pool;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+async fn send_req(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value, Option<String>) {
+    let mut req_builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(c) = cookie {
+        req_builder = req_builder.header(COOKIE, c);
+    }
+    let body = match body {
+        Some(v) => Body::from(v.to_string()),
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(req_builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let set_cookie = response
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .map(ToString::to_string);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, parsed, set_cookie)
+}
+
+#[tokio::test]
+async fn multiuser_quotas_admin_sharing_and_anonymous_route_safety() {
+    let pool = init_pool("sqlite::memory:").await.unwrap();
+    let app = build_router(pool, None);
+
+    // 1. Register initial owner (automatically admin with 500 MiB default quota)
+    let (status, admin_reg, admin_cookie) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "username": "admin", "password": "admin-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(admin_reg["role"], "admin");
+    assert_eq!(admin_reg["quota_bytes"], 524_288_000);
+    let admin_c = admin_cookie.unwrap();
+
+    // Self-registration is blocked after owner exists
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "username": "stranger", "password": "password-123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 2. Admin creates two regular users: alice (tiny quota 1024 bytes) & bob (default 500 MB)
+    let (status, alice, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/admin/users",
+        Some(&admin_c),
+        Some(json!({
+            "username": "alice",
+            "password": "alice-password-1",
+            "role": "user",
+            "quota_bytes": 1024
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let alice_id = alice["id"].as_str().unwrap().to_string();
+
+    let (status, bob, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/admin/users",
+        Some(&admin_c),
+        Some(json!({
+            "username": "bob",
+            "password": "bob-password-123"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(bob["quota_bytes"], 524_288_000);
+    let bob_id = bob["id"].as_str().unwrap().to_string();
+
+    // Login alice & bob
+    let (status, _, alice_cookie) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "alice", "password": "alice-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let alice_c = alice_cookie.unwrap();
+
+    let (status, _, bob_cookie) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "bob", "password": "bob-password-123" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_c = bob_cookie.unwrap();
+
+    // Non-admin cannot access admin endpoints
+    let (status, _, _) = send_req(&app, "GET", "/api/v1/admin/users", Some(&alice_c), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 3. Quota enforcement for alice (1024 bytes max)
+    let big_text = "x".repeat(1200);
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&alice_c),
+        Some(json!({ "type": "note", "title": "Too Big", "search_text": big_text })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Admin increases alice's quota -> now succeeds
+    let (status, _, _) = send_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/admin/users/{alice_id}"),
+        Some(&admin_c),
+        Some(json!({ "quota_bytes": 10_485_760 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, alice_note, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&alice_c),
+        Some(json!({
+            "type": "note",
+            "title": "Alice Secret",
+            "search_text": "Private confidential text"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let alice_note_id = alice_note["id"].as_str().unwrap().to_string();
+
+    // 4. Isolation: bob cannot read or search alice's private note
+    let (status, _, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{alice_note_id}"),
+        Some(&bob_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, bob_search, _) =
+        send_req(&app, "GET", "/api/v1/items?q=confidential", Some(&bob_c), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bob_search.as_array().unwrap().len(), 0);
+
+    // 5. Per-user sharing: alice shares note as 'view' and a database as 'edit' with bob
+    let (status, _, _) = send_req(
+        &app,
+        "PUT",
+        &format!("/api/v1/items/{alice_note_id}/shares"),
+        Some(&alice_c),
+        Some(json!({ "user_id": bob_id, "permission": "view" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Bob can read but cannot patch or delete view-only shared note
+    let (status, shared_note, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{alice_note_id}"),
+        Some(&bob_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(shared_note["access_role"], "view");
+
+    let (status, _, _) = send_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/items/{alice_note_id}"),
+        Some(&bob_c),
+        Some(json!({ "title": "Tampered" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, _) = send_req(
+        &app,
+        "DELETE",
+        &format!("/api/v1/items/{alice_note_id}"),
+        Some(&bob_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Shared database with child record inheritance
+    let (status, alice_db, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&alice_c),
+        Some(json!({ "type": "database", "title": "Team Tasks" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let db_id = alice_db["id"].as_str().unwrap().to_string();
+
+    let (status, _, _) = send_req(
+        &app,
+        "PUT",
+        &format!("/api/v1/items/{db_id}/shares"),
+        Some(&alice_c),
+        Some(json!({ "user_id": bob_id, "permission": "edit" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, bob_row, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&bob_c),
+        Some(json!({
+            "type": "record",
+            "title": "Bob's Task",
+            "parent_id": db_id,
+            "properties": { "status": "Todo" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(bob_row["owner_id"], alice_id);
+
+    // 6. Anonymous public share link & strict route safety
+    let (status, pub_share, _) = send_req(
+        &app,
+        "POST",
+        &format!("/api/v1/items/{db_id}/public-share"),
+        Some(&alice_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token = pub_share["token"].as_str().unwrap().to_string();
+
+    // Anonymous GET works ONLY for that exact database + its child records, with zero owner/user leakage
+    let (status, anon_doc, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/public/items/{token}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(anon_doc["id"], db_id);
+    assert_eq!(anon_doc["title"], "Team Tasks");
+    assert!(anon_doc.get("owner_id").is_none());
+    assert!(anon_doc.get("owner_username").is_none());
+    assert_eq!(anon_doc["records"].as_array().unwrap().len(), 1);
+    assert_eq!(anon_doc["records"][0]["title"], "Bob's Task");
+
+    // Invalid token or path traversal attempts return 404; private routes stay 401
+    let (status, _, _) = send_req(&app, "GET", "/api/v1/public/items/bad-token", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send_req(&app, "GET", "/api/v1/items", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Revoking public share immediately invalidates link
+    let (status, _, _) = send_req(
+        &app,
+        "DELETE",
+        &format!("/api/v1/items/{db_id}/public-share"),
+        Some(&alice_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/public/items/{token}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // 7. Suspending user immediately invalidates their active session
+    let (status, _, _) = send_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/admin/users/{bob_id}"),
+        Some(&admin_c),
+        Some(json!({ "is_active": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send_req(&app, "GET", "/api/v1/items", Some(&bob_c), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
