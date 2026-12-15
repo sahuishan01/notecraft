@@ -1,10 +1,19 @@
 package com.notecraft.app.ui
 
+import android.app.StatusBarManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.drawable.Icon as AndroidIcon
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,12 +26,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,14 +46,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.notecraft.app.R
+import com.notecraft.app.security.LockMode
+import com.notecraft.app.security.LockPolicy
 import com.notecraft.app.security.ServerProbeResult
 import com.notecraft.app.security.TlsPinVerifier
 import com.notecraft.app.security.VaultConfig
+import com.notecraft.app.shortcuts.DailyNoteTileService
+import com.notecraft.app.shortcuts.QuickNoteTileService
+import com.notecraft.app.shortcuts.SearchNoteTileService
+import com.notecraft.app.widgets.NoteCraftMiniWidgetProvider
+import com.notecraft.app.widgets.NoteCraftQuickBarWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +77,51 @@ private val SageAccent = Color(0xFF84AC97)
 private val SageContrast = Color(0xFF16201B)
 private val CoralDanger = Color(0xFFDC8A82)
 
+private fun requestPinAppWidget(context: Context, cls: Class<*>, label: String): String {
+    val manager = AppWidgetManager.getInstance(context)
+    if (!manager.isRequestPinAppWidgetSupported) {
+        return "Home screen pinning is unavailable on this launcher; add \"$label\" from your launcher's Widgets menu."
+    }
+    val ok = manager.requestPinAppWidget(ComponentName(context, cls), null, null)
+    return if (ok) {
+        "Requested launcher to pin \"$label\" widget."
+    } else {
+        "Add \"$label\" from your home screen Widgets picker."
+    }
+}
+
+private fun requestAddQsTile(
+    context: Context,
+    serviceCls: Class<*>,
+    label: String,
+    iconRes: Int,
+    onResult: (String) -> Unit,
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        onResult("Pull down Quick Settings -> Edit -> drag \"$label\" into active tiles.")
+        return
+    }
+    val sbm = context.getSystemService(StatusBarManager::class.java)
+    if (sbm == null) {
+        onResult("StatusBarManager unavailable; drag \"$label\" from Quick Settings Edit.")
+        return
+    }
+    sbm.requestAddTileService(
+        ComponentName(context, serviceCls),
+        label,
+        AndroidIcon.createWithResource(context, iconRes),
+        ContextCompat.getMainExecutor(context),
+    ) { resultCode ->
+        val msg = when (resultCode) {
+            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "Added \"$label\" Quick Settings tile."
+            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "\"$label\" Quick Settings tile is already added."
+            else -> "Tile request dismissed or unavailable; you can add \"$label\" from Quick Settings Edit."
+        }
+        onResult(msg)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SetupScreen(
     initialConfig: VaultConfig?,
@@ -62,12 +129,18 @@ fun SetupScreen(
     onSave: (VaultConfig) -> Unit,
     onCancel: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var urlInput by remember { mutableStateOf(initialConfig?.serverUrl ?: "https://") }
     var requireBiometric by remember { mutableStateOf(initialConfig?.requireBiometric ?: true) }
     var flagSecure by remember { mutableStateOf(initialConfig?.flagSecure ?: true) }
+    var lockMode by remember { mutableStateOf(initialConfig?.lockMode ?: LockMode.IMMEDIATE) }
+    var timeoutText by remember {
+        mutableStateOf((initialConfig?.lockTimeoutMinutes ?: 5).toString())
+    }
     var probing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var shortcutStatus by remember { mutableStateOf<String?>(null) }
     var probeResult by remember {
         mutableStateOf(
             initialConfig?.let {
@@ -202,7 +275,7 @@ fun SetupScreen(
                 .background(SlateSurface, RoundedCornerShape(10.dp))
                 .border(1.dp, SlateBorder, RoundedCornerShape(10.dp))
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -211,9 +284,99 @@ fun SetupScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Biometric / Device Lock", color = AlabasterText, fontWeight = FontWeight.Medium)
-                    Text("Require authentication when opening NoteCraft", color = MutedText, style = MaterialTheme.typography.bodySmall)
+                    Text("Auto-prompt authentication when locked", color = MutedText, style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = requireBiometric, onCheckedChange = { requireBiometric = it })
+            }
+
+            if (requireBiometric) {
+                Text(
+                    text = "Auto-Lock Policy",
+                    color = SageAccent,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LockMode.entries.forEach { mode ->
+                        val selected = lockMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (selected) Color(0xFF28332D) else SlateBg,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) SageAccent else SlateBorder,
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable { lockMode = mode }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = { lockMode = mode },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = SageAccent,
+                                    unselectedColor = MutedText,
+                                ),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(mode.title, color = AlabasterText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(mode.description, color = MutedText, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+
+                if (lockMode == LockMode.AFTER_TIMEOUT) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SlateBg, RoundedCornerShape(8.dp))
+                            .border(1.dp, SlateBorder, RoundedCornerShape(8.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Lock delay (minutes after leaving app)",
+                            color = AlabasterText,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1, 5, 15, 30, 60).forEach { mins ->
+                                val active = timeoutText.toIntOrNull() == mins
+                                OutlinedButton(
+                                    onClick = { timeoutText = mins.toString() },
+                                    colors = if (active) {
+                                        ButtonDefaults.outlinedButtonColors(
+                                            containerColor = SageAccent,
+                                            contentColor = SageContrast,
+                                        )
+                                    } else {
+                                        ButtonDefaults.outlinedButtonColors(contentColor = AlabasterText)
+                                    },
+                                ) {
+                                    Text("${mins}m")
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = timeoutText,
+                            onValueChange = { raw ->
+                                timeoutText = raw.filter { it.isDigit() }.take(4)
+                            },
+                            label = { Text("Custom minutes (1 - 1440)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             }
 
             Row(
@@ -229,17 +392,110 @@ fun SetupScreen(
             }
         }
 
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SlateSurface, RoundedCornerShape(10.dp))
+                .border(1.dp, SlateBorder, RoundedCornerShape(10.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Home Widgets & Status Bar Quick Settings",
+                color = AlabasterText,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "Pin NoteCraft quick-capture widgets to your home screen or add Quick Settings tiles in your status bar shade.",
+                color = MutedText,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        shortcutStatus = requestPinAppWidget(
+                            context,
+                            NoteCraftQuickBarWidgetProvider::class.java,
+                            "NoteCraft Quick Bar",
+                        )
+                    },
+                ) {
+                    Text("Pin Quick Bar Widget", color = SageAccent)
+                }
+                OutlinedButton(
+                    onClick = {
+                        shortcutStatus = requestPinAppWidget(
+                            context,
+                            NoteCraftMiniWidgetProvider::class.java,
+                            "NoteCraft New Note",
+                        )
+                    },
+                ) {
+                    Text("Pin 1x1 Note Widget", color = SageAccent)
+                }
+                OutlinedButton(
+                    onClick = {
+                        requestAddQsTile(
+                            context,
+                            QuickNoteTileService::class.java,
+                            "New Note",
+                            R.drawable.ic_qs_note,
+                        ) { shortcutStatus = it }
+                    },
+                ) {
+                    Text("Add Tile: New Note", color = AlabasterText)
+                }
+                OutlinedButton(
+                    onClick = {
+                        requestAddQsTile(
+                            context,
+                            DailyNoteTileService::class.java,
+                            "Daily Note",
+                            R.drawable.ic_qs_daily,
+                        ) { shortcutStatus = it }
+                    },
+                ) {
+                    Text("Add Tile: Daily Note", color = AlabasterText)
+                }
+                OutlinedButton(
+                    onClick = {
+                        requestAddQsTile(
+                            context,
+                            SearchNoteTileService::class.java,
+                            "Search Notes",
+                            R.drawable.ic_qs_search,
+                        ) { shortcutStatus = it }
+                    },
+                ) {
+                    Text("Add Tile: Search", color = AlabasterText)
+                }
+            }
+            if (shortcutStatus != null) {
+                Text(
+                    text = shortcutStatus!!,
+                    color = SageAccent,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(4.dp))
 
         Button(
             onClick = {
                 val res = probeResult ?: return@Button
+                val clampedMins = LockPolicy.clampTimeoutMinutes(timeoutText.toIntOrNull() ?: 5)
                 onSave(
                     VaultConfig(
                         serverUrl = res.normalizedUrl,
                         spkiPin = res.spkiPin,
                         requireBiometric = requireBiometric,
                         flagSecure = flagSecure,
+                        lockMode = lockMode,
+                        lockTimeoutMinutes = clampedMins,
                     ),
                 )
             },
@@ -250,7 +506,7 @@ fun SetupScreen(
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Trust Pin & Open Workspace")
+            Text(if (initialConfig == null) "Trust Pin & Open Workspace" else "Save Settings")
         }
 
         if (onCancel != null) {

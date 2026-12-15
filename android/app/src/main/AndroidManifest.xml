@@ -26,7 +26,68 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".widgets.NoteCraftQuickBarWidgetProvider"
+            android:exported="true"
+            android:label="NoteCraft Quick Bar">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/notecraft_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widgets.NoteCraftMiniWidgetProvider"
+            android:exported="true"
+            android:label="NoteCraft New Note">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/notecraft_mini_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".shortcuts.QuickNoteTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_note"
+            android:label="@string/qs_quick_note"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".shortcuts.DailyNoteTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_daily"
+            android:label="@string/qs_daily_note"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".shortcuts.SearchNoteTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_search"
+            android:label="@string/qs_search"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -1,9 +1,12 @@
 package com.notecraft.app.security
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -96,5 +99,19 @@ object SecurityGuard {
         }
 
         prompt.authenticate(infoBuilder.build())
+    }
+
+    fun getCurrentBootCount(context: Context): Int = try {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    } catch (_: Exception) {
+        -1
+    }
+
+    fun isDeviceScreenLocked(context: Context): Boolean {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguardLocked = km?.isDeviceLocked == true || km?.isKeyguardLocked == true
+        val screenOff = pm?.isInteractive == false
+        return keyguardLocked || screenOff
     }
 }

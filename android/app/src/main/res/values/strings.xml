@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">NoteCraft</string>
+    <string name="widget_quick_bar_desc">Quick Capture bar for New Note, Today\'s Daily Note, and Search</string>
+    <string name="widget_mini_desc">One-tap New Note shortcut for NoteCraft</string>
+    <string name="widget_new_note">New Note</string>
+    <string name="widget_daily_note">Today</string>
+    <string name="widget_search">Search</string>
+    <string name="qs_quick_note">New Note</string>
+    <string name="qs_daily_note">Daily Note</string>
+    <string name="qs_search">Search Notes</string>
 </resources>

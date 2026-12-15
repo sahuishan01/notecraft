@@ -177,4 +177,33 @@ describe('Shell & AuthGate responsive UI', () => {
     fireEvent.touchEnd(kanban, { changedTouches: [{ clientX: 180, clientY: 245 }] });
     expect(leftAside.classList.contains('nc-sidebar--open')).toBe(true);
   });
+
+  it('executes ?action=search deep-link from widgets and quick tiles and cleans URL', async () => {
+    window.history.replaceState({}, '', '/?action=search');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await screen.findByPlaceholderText(/Search items or run a command/i);
+    expect(window.location.search).toBe('');
+  });
 });

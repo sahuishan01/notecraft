@@ -80,6 +80,29 @@ function AuthenticatedShell() {
       setItems(fetchedItems);
       const firstRoot = fetchedItems.find((i) => i.type !== 'record');
       if (firstRoot) setActiveId(firstRoot.id);
+
+      const params = new URLSearchParams(window.location.search);
+      const pendingAction = params.get('action');
+      if (pendingAction) {
+        window.history.replaceState({}, '', window.location.pathname || '/');
+        const scoped = host.createScopedHost('core-shell');
+        if (pendingAction === 'search') {
+          setPaletteOpen(true);
+        } else if (pendingAction === 'daily-note') {
+          const cmd = host.getCommands().find((c) => c.id === 'daily-notes.today');
+          if (cmd) {
+            await cmd.run({ host: scoped, activeItem: firstRoot ?? null });
+          }
+        } else if (pendingAction === 'new-note') {
+          const reg = host.getItemType('note');
+          const created = await scoped.items.create({
+            type: 'note',
+            title: reg?.defaultTitle ?? 'Untitled Note',
+            content: reg?.defaultContent ?? { type: 'doc', content: [{ type: 'paragraph' }] },
+          });
+          setActiveId(created.id);
+        }
+      }
     } catch (err) {
       notify(`Init failed: ${(err as Error).message}`, 'error');
       host.initAll([]);

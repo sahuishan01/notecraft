@@ -1,7 +1,12 @@
 package com.notecraft.app
 
+import com.notecraft.app.security.LockMode
+import com.notecraft.app.security.LockPolicy
+import com.notecraft.app.security.LockSessionState
 import com.notecraft.app.security.PinVerifyOutcome
 import com.notecraft.app.security.TlsPinVerifier
+import com.notecraft.app.security.VaultConfig
+import com.notecraft.app.shortcuts.ShortcutActions
 import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -123,5 +128,131 @@ class SecurityPolicyTest {
         assertThrows(SecurityException::class.java) {
             com.notecraft.app.update.AppUpdater.verifySha256Match(actual, "0".repeat(64))
         }
+    }
+
+    @Test
+    fun enforcesLockPoliciesAndSanitizesShortcutActions() {
+        val baseCfg = VaultConfig(
+            serverUrl = "https://notes.example.com",
+            spkiPin = "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            requireBiometric = true,
+        )
+        val unlockedSession = LockSessionState(
+            unlocked = true,
+            backgroundedElapsedMs = 100_000L,
+            bootCount = 12,
+            screenLockedDuringBackground = false,
+        )
+
+        // IMMEDIATE always locks when returning
+        assertTrue(
+            LockPolicy.shouldLockOnResume(
+                config = baseCfg.copy(lockMode = LockMode.IMMEDIATE),
+                session = unlockedSession,
+                nowElapsedMs = 102_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = true,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+
+        // AFTER_TIMEOUT stays unlocked under 5m, locks at 5m
+        val timeoutCfg = baseCfg.copy(lockMode = LockMode.AFTER_TIMEOUT, lockTimeoutMinutes = 5)
+        assertFalse(
+            LockPolicy.shouldLockOnResume(
+                config = timeoutCfg,
+                session = unlockedSession,
+                nowElapsedMs = 100_000L + 299_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = true,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+        assertTrue(
+            LockPolicy.shouldLockOnResume(
+                config = timeoutCfg,
+                session = unlockedSession,
+                nowElapsedMs = 100_000L + 300_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = true,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+
+        // ON_PHONE_LOCK locks only when screen locked
+        val phoneLockCfg = baseCfg.copy(lockMode = LockMode.ON_PHONE_LOCK)
+        assertFalse(
+            LockPolicy.shouldLockOnResume(
+                config = phoneLockCfg,
+                session = unlockedSession,
+                nowElapsedMs = 500_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = true,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+        assertTrue(
+            LockPolicy.shouldLockOnResume(
+                config = phoneLockCfg,
+                session = unlockedSession.copy(screenLockedDuringBackground = true),
+                nowElapsedMs = 500_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = true,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+
+        // ON_APP_RESTART locks when process restarted
+        val appRestartCfg = baseCfg.copy(lockMode = LockMode.ON_APP_RESTART)
+        assertFalse(
+            LockPolicy.shouldLockOnResume(
+                config = appRestartCfg,
+                session = unlockedSession,
+                nowElapsedMs = 500_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = true,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+        assertTrue(
+            LockPolicy.shouldLockOnResume(
+                config = appRestartCfg,
+                session = unlockedSession,
+                nowElapsedMs = 500_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = false,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+
+        // ON_PHONE_RESTART survives app restart if bootCount matches, locks on reboot
+        val phoneRestartCfg = baseCfg.copy(lockMode = LockMode.ON_PHONE_RESTART)
+        assertFalse(
+            LockPolicy.shouldLockOnResume(
+                config = phoneRestartCfg,
+                session = unlockedSession,
+                nowElapsedMs = 500_000L,
+                currentBootCount = 12,
+                sameProcessUnlocked = false,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+        assertTrue(
+            LockPolicy.shouldLockOnResume(
+                config = phoneRestartCfg,
+                session = unlockedSession,
+                nowElapsedMs = 5_000L,
+                currentBootCount = 13,
+                sameProcessUnlocked = false,
+                deviceCurrentlyLocked = false,
+            ),
+        )
+
+        // Shortcut intent allowlist
+        assertEquals("new-note", ShortcutActions.sanitizeAction(" new-note "))
+        assertEquals("daily-note", ShortcutActions.sanitizeAction("DAILY-NOTE"))
+        assertEquals("search", ShortcutActions.sanitizeAction("search"))
+        assertEquals(null, ShortcutActions.sanitizeAction("../admin"))
+        assertEquals(null, ShortcutActions.sanitizeAction("javascript:alert(1)"))
     }
 }

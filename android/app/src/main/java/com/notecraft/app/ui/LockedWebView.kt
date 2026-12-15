@@ -77,6 +77,8 @@ import kotlin.math.abs
 @Composable
 fun LockedWebView(
     config: VaultConfig,
+    pendingAction: String? = null,
+    onActionConsumed: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
 ) {
@@ -109,6 +111,18 @@ fun LockedWebView(
             if (found?.updateAvailable == true) {
                 updateInfo = found
             }
+        }
+    }
+
+    LaunchedEffect(pendingAction, checkOutcome, webViewRef) {
+        val action = pendingAction ?: return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (checkOutcome is PinVerifyOutcome.Verified) {
+            val targetUrl = "${config.serverUrl}/?action=$action"
+            if (wv.url != targetUrl && wv.originalUrl != targetUrl) {
+                wv.loadUrl(targetUrl)
+            }
+            onActionConsumed()
         }
     }
 
@@ -526,7 +540,12 @@ fun LockedWebView(
                                     }
                                 }
 
-                                loadUrl(config.serverUrl)
+                                val initialUrl = if (pendingAction != null) {
+                                    "${config.serverUrl}/?action=$pendingAction"
+                                } else {
+                                    config.serverUrl
+                                }
+                                loadUrl(initialUrl)
                                 webViewRef = this
                             }
                         },

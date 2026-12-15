@@ -1,6 +1,11 @@
 package com.notecraft.app
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -27,10 +32,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.notecraft.app.security.LockMode
+import com.notecraft.app.security.LockPolicy
+import com.notecraft.app.security.LockSessionState
 import com.notecraft.app.security.SecureVault
 import com.notecraft.app.security.SecurityGuard
 import com.notecraft.app.security.VaultConfig
+import com.notecraft.app.shortcuts.ShortcutActions
 import com.notecraft.app.ui.LockedWebView
 import com.notecraft.app.ui.SetupScreen
 
@@ -41,6 +51,36 @@ class MainActivity : FragmentActivity() {
     private var editingSettings by mutableStateOf(false)
     private var authError by mutableStateOf<String?>(null)
     private var tamperWarning by mutableStateOf<String?>(null)
+    private var pendingShortcutAction by mutableStateOf<String?>(null)
+
+    private var sameProcessUnlocked = false
+    private var biometricInFlight = false
+    private var promptDismissedByUser = false
+    private var screenLockedSinceStop = false
+    private var hasSeenStart = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_SCREEN_OFF) return
+            screenLockedSinceStop = true
+            val currentCfg = config ?: return
+            val existing = vault.loadLockSession()
+            val lockNow = currentCfg.requireBiometric && (
+                currentCfg.lockMode == LockMode.IMMEDIATE ||
+                    currentCfg.lockMode == LockMode.ON_PHONE_LOCK
+                )
+            if (lockNow) {
+                unlocked = false
+                sameProcessUnlocked = false
+            }
+            vault.saveLockSession(
+                existing.copy(
+                    unlocked = if (lockNow) false else existing.unlocked,
+                    screenLockedDuringBackground = true,
+                ),
+            )
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -48,16 +88,21 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+
         vault = SecureVault(this)
         config = vault.loadConfig()
         tamperWarning = SecurityGuard.checkRuntimeTamper(this)
         SecurityGuard.applyScreenProtection(this, config?.flagSecure ?: true)
+        captureShortcutIntent(intent)
 
-        if (config == null || config?.requireBiometric == false) {
-            unlocked = true
-        } else {
-            triggerBiometric()
-        }
+        ContextCompat.registerReceiver(
+            this,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        evaluateLockStateOnForeground()
 
         setContent {
             MaterialTheme(
@@ -72,7 +117,7 @@ class MainActivity : FragmentActivity() {
             ) {
                 val activeConfig = config
                 when {
-                    activeConfig == null || editingSettings -> {
+                    activeConfig == null || (editingSettings && (unlocked || !activeConfig.requireBiometric)) -> {
                         SetupScreen(
                             initialConfig = activeConfig,
                             tamperWarning = tamperWarning,
@@ -81,7 +126,7 @@ class MainActivity : FragmentActivity() {
                                 config = next
                                 SecurityGuard.applyScreenProtection(this@MainActivity, next.flagSecure)
                                 editingSettings = false
-                                unlocked = true
+                                markUnlockedSession(next)
                             },
                             onCancel = if (activeConfig != null) {
                                 { editingSettings = false }
@@ -106,12 +151,19 @@ class MainActivity : FragmentActivity() {
                                 contentDescription = "NoteCraft",
                                 modifier = Modifier.size(64.dp),
                             )
-                            Text("NoteCraft Locked", color = Color(0xFFE8E6DF), style = MaterialTheme.typography.headlineSmall)
+                            Text(
+                                text = "NoteCraft Locked",
+                                color = Color(0xFFE8E6DF),
+                                style = MaterialTheme.typography.headlineSmall,
+                            )
                             if (authError != null) {
                                 Text(authError!!, color = Color(0xFFDC8A82))
                             }
                             Button(
-                                onClick = { triggerBiometric() },
+                                onClick = {
+                                    promptDismissedByUser = false
+                                    triggerBiometric()
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = Color(0xFF84AC97),
                                     contentColor = Color(0xFF16201B),
@@ -125,10 +177,11 @@ class MainActivity : FragmentActivity() {
                     else -> {
                         LockedWebView(
                             config = activeConfig,
+                            pendingAction = pendingShortcutAction,
+                            onActionConsumed = { pendingShortcutAction = null },
                             onOpenSettings = { editingSettings = true },
                             onLockApp = {
-                                unlocked = false
-                                triggerBiometric()
+                                lockNowAndPrompt()
                             },
                         )
                     }
@@ -137,19 +190,165 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        if (config?.requireBiometric == true) {
-            unlocked = false
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureShortcutIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (hasSeenStart) {
+            evaluateLockStateOnForeground()
+        }
+        hasSeenStart = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val activeConfig = config
+        if (
+            activeConfig != null &&
+            activeConfig.requireBiometric &&
+            !unlocked &&
+            !editingSettings &&
+            !biometricInFlight &&
+            !promptDismissedByUser
+        ) {
+            window.decorView.post {
+                val cfg = config
+                if (cfg != null && cfg.requireBiometric && !unlocked && !biometricInFlight && !promptDismissedByUser) {
+                    triggerBiometric()
+                }
+            }
         }
     }
 
-    private fun triggerBiometric() {
+    override fun onStop() {
+        super.onStop()
+        val activeConfig = config
+        if (!isChangingConfigurations && activeConfig != null) {
+            val lockedNow = SecurityGuard.isDeviceScreenLocked(this)
+            val bootCount = SecurityGuard.getCurrentBootCount(this)
+            val existing = vault.loadLockSession()
+            val remainUnlocked = unlocked && activeConfig.lockMode != LockMode.IMMEDIATE
+            if (activeConfig.lockMode == LockMode.IMMEDIATE && activeConfig.requireBiometric) {
+                unlocked = false
+                sameProcessUnlocked = false
+            }
+            vault.saveLockSession(
+                LockSessionState(
+                    unlocked = remainUnlocked,
+                    backgroundedElapsedMs = SystemClock.elapsedRealtime(),
+                    bootCount = bootCount,
+                    screenLockedDuringBackground = existing.screenLockedDuringBackground || screenLockedSinceStop || lockedNow,
+                ),
+            )
+            promptDismissedByUser = false
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(screenOffReceiver)
+        } catch (_: Exception) {
+            // receiver already unregistered
+        }
+        super.onDestroy()
+    }
+
+    private fun captureShortcutIntent(intent: Intent?) {
+        val action = ShortcutActions.sanitizeAction(
+            intent?.getStringExtra(ShortcutActions.EXTRA_SHORTCUT_ACTION),
+        )
+        if (action != null) {
+            pendingShortcutAction = action
+        }
+    }
+
+    private fun evaluateLockStateOnForeground() {
+        val activeConfig = config
+        if (activeConfig == null || !activeConfig.requireBiometric) {
+            unlocked = true
+            return
+        }
+
+        val session = vault.loadLockSession()
+        val shouldLock = LockPolicy.shouldLockOnResume(
+            config = activeConfig,
+            session = session,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            currentBootCount = SecurityGuard.getCurrentBootCount(this),
+            sameProcessUnlocked = sameProcessUnlocked,
+            deviceCurrentlyLocked = screenLockedSinceStop || SecurityGuard.isDeviceScreenLocked(this),
+        )
+
+        if (shouldLock) {
+            unlocked = false
+            sameProcessUnlocked = false
+        } else {
+            unlocked = true
+            screenLockedSinceStop = false
+            vault.saveLockSession(
+                LockSessionState(
+                    unlocked = true,
+                    backgroundedElapsedMs = -1L,
+                    bootCount = SecurityGuard.getCurrentBootCount(this),
+                    screenLockedDuringBackground = false,
+                ),
+            )
+        }
+    }
+
+    private fun markUnlockedSession(activeConfig: VaultConfig) {
+        unlocked = true
+        sameProcessUnlocked = true
+        screenLockedSinceStop = false
+        promptDismissedByUser = false
         authError = null
+        vault.saveLockSession(
+            LockSessionState(
+                unlocked = true,
+                backgroundedElapsedMs = -1L,
+                bootCount = SecurityGuard.getCurrentBootCount(this),
+                screenLockedDuringBackground = false,
+            ),
+        )
+        if (!activeConfig.requireBiometric) {
+            editingSettings = false
+        }
+    }
+
+    private fun lockNowAndPrompt() {
+        unlocked = false
+        sameProcessUnlocked = false
+        promptDismissedByUser = false
+        vault.saveLockSession(
+            LockSessionState(
+                unlocked = false,
+                backgroundedElapsedMs = SystemClock.elapsedRealtime(),
+                bootCount = SecurityGuard.getCurrentBootCount(this),
+                screenLockedDuringBackground = false,
+            ),
+        )
+        triggerBiometric()
+    }
+
+    private fun triggerBiometric() {
+        if (biometricInFlight) return
+        authError = null
+        biometricInFlight = true
         SecurityGuard.promptBiometricUnlock(
             activity = this,
-            onSuccess = { unlocked = true },
-            onError = { msg -> authError = msg },
+            onSuccess = {
+                biometricInFlight = false
+                config?.let { markUnlockedSession(it) } ?: run { unlocked = true }
+            },
+            onError = { msg ->
+                biometricInFlight = false
+                promptDismissedByUser = true
+                authError = msg
+            },
         )
     }
 }

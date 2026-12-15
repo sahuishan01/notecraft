@@ -14,6 +14,8 @@ data class VaultConfig(
     val spkiPin: String,
     val requireBiometric: Boolean = true,
     val flagSecure: Boolean = true,
+    val lockMode: LockMode = LockMode.IMMEDIATE,
+    val lockTimeoutMinutes: Int = 5,
 )
 
 class SecureVault(context: Context) {
@@ -40,11 +42,16 @@ class SecureVault(context: Context) {
             val url = obj.optString("serverUrl", "")
             val pin = obj.optString("spkiPin", "")
             if (url.isBlank() || pin.isBlank()) return null
+            val rawMode = obj.optString("lockMode", LockMode.IMMEDIATE.name)
+            val lockMode = LockMode.entries.firstOrNull { it.name == rawMode } ?: LockMode.IMMEDIATE
+            val timeout = LockPolicy.clampTimeoutMinutes(obj.optInt("lockTimeoutMinutes", 5))
             VaultConfig(
                 serverUrl = url,
                 spkiPin = pin,
                 requireBiometric = obj.optBoolean("requireBiometric", true),
                 flagSecure = obj.optBoolean("flagSecure", true),
+                lockMode = lockMode,
+                lockTimeoutMinutes = timeout,
             )
         } catch (_: Exception) {
             null
@@ -57,11 +64,44 @@ class SecureVault(context: Context) {
             put("spkiPin", config.spkiPin)
             put("requireBiometric", config.requireBiometric)
             put("flagSecure", config.flagSecure)
+            put("lockMode", config.lockMode.name)
+            put("lockTimeoutMinutes", LockPolicy.clampTimeoutMinutes(config.lockTimeoutMinutes))
         }
         val plaintext = obj.toString().toByteArray(StandardCharsets.UTF_8)
         val ciphertext = aead.encrypt(plaintext, AAD)
         prefs.edit()
             .putString(KEY_CONFIG_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+            .apply()
+    }
+
+    fun loadLockSession(): LockSessionState {
+        val encoded = prefs.getString(KEY_LOCK_STATE_CIPHERTEXT, null) ?: return LockSessionState()
+        return try {
+            val ciphertext = Base64.decode(encoded, Base64.NO_WRAP)
+            val plaintext = aead.decrypt(ciphertext, LOCK_AAD)
+            val obj = JSONObject(String(plaintext, StandardCharsets.UTF_8))
+            LockSessionState(
+                unlocked = obj.optBoolean("unlocked", false),
+                backgroundedElapsedMs = obj.optLong("backgroundedElapsedMs", -1L),
+                bootCount = obj.optInt("bootCount", -1),
+                screenLockedDuringBackground = obj.optBoolean("screenLockedDuringBackground", false),
+            )
+        } catch (_: Exception) {
+            LockSessionState()
+        }
+    }
+
+    fun saveLockSession(state: LockSessionState) {
+        val obj = JSONObject().apply {
+            put("unlocked", state.unlocked)
+            put("backgroundedElapsedMs", state.backgroundedElapsedMs)
+            put("bootCount", state.bootCount)
+            put("screenLockedDuringBackground", state.screenLockedDuringBackground)
+        }
+        val plaintext = obj.toString().toByteArray(StandardCharsets.UTF_8)
+        val ciphertext = aead.encrypt(plaintext, LOCK_AAD)
+        prefs.edit()
+            .putString(KEY_LOCK_STATE_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
             .apply()
     }
 
@@ -75,6 +115,8 @@ class SecureVault(context: Context) {
         private const val KEYSET_PREFS = "notecraft_tink_prefs"
         private const val MASTER_KEY_URI = "android-keystore://notecraft_master_key"
         private const val KEY_CONFIG_CIPHERTEXT = "vault_config_v1"
+        private const val KEY_LOCK_STATE_CIPHERTEXT = "vault_lock_state_v1"
         private val AAD = "notecraft-vault-v1".toByteArray(StandardCharsets.UTF_8)
+        private val LOCK_AAD = "notecraft-lock-state-v1".toByteArray(StandardCharsets.UTF_8)
     }
 }
