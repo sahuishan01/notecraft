@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Item } from '../sdk';
 import { api, type ShareEntry, type UserLookupItem } from './api';
+import { Icon } from './icons';
 
 interface ShareDialogProps {
   item: Item;
@@ -84,47 +85,43 @@ export function ShareDialog({ item, onClose, onNotify }: ShareDialogProps) {
   };
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.65)',
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
-        zIndex: 1050,
-      }}
-      onClick={onClose}
-    >
+    <div className="nc-modal-overlay" onClick={onClose}>
       <div
-        style={{
-          width: 'min(540px, 94vw)',
-          maxHeight: '85vh',
-          overflowY: 'auto',
-          background: 'var(--nc-surface)',
-          border: '1px solid var(--nc-border)',
-          borderRadius: '10px',
-          padding: '20px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '16px',
-        }}
+        className="nc-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Share ${item.title}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <div className="nc-mono-label">Share Item</div>
-            <h2 style={{ margin: '4px 0 0 0', fontSize: '18px' }}>{item.title}</h2>
+          <div style={{ minWidth: 0 }}>
+            <div className="nc-section-label">Share item</div>
+            <h2
+              style={{
+                margin: '2px 0 0 0',
+                fontSize: '18px',
+                fontWeight: 700,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {item.title}
+            </h2>
           </div>
-          <button className="nc-btn" onClick={onClose}>
-            Close
+          <button
+            type="button"
+            className="nc-icon-btn"
+            aria-label="Close share dialog"
+            onClick={onClose}
+          >
+            <Icon name="close" size={18} />
           </button>
         </div>
 
-        {/* Share with Users */}
         <div
           style={{
-            padding: '12px',
+            padding: '14px',
             background: 'var(--nc-bg)',
             border: '1px solid var(--nc-border)',
             borderRadius: 'var(--nc-radius)',
@@ -133,22 +130,22 @@ export function ShareDialog({ item, onClose, onNotify }: ShareDialogProps) {
             gap: '10px',
           }}
         >
-          <div className="nc-mono-label">Share with Workspace Users</div>
+          <div className="nc-section-label">Workspace users</div>
           <input
             className="nc-input"
-            placeholder="Filter username..."
+            placeholder="Filter by username..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <select
               className="nc-select"
-              style={{ flex: 1 }}
+              style={{ flex: 1, minWidth: '140px' }}
               value={selectedUserId}
               onChange={(e) => setSelectedUserId(e.target.value)}
             >
               {candidates.length === 0 ? (
-                <option value="">No other users found</option>
+                <option value="">No matching users</option>
               ) : (
                 candidates.map((u) => (
                   <option key={u.id} value={u.id}>
@@ -162,10 +159,11 @@ export function ShareDialog({ item, onClose, onNotify }: ShareDialogProps) {
               value={permission}
               onChange={(e) => setPermission(e.target.value as 'view' | 'edit')}
             >
-              <option value="view">Can View</option>
-              <option value="edit">Can Edit</option>
+              <option value="view">Can view</option>
+              <option value="edit">Can edit</option>
             </select>
             <button
+              type="button"
               className="nc-btn nc-btn-primary"
               disabled={!selectedUserId}
               onClick={() => void handleShareUser()}
@@ -183,12 +181,14 @@ export function ShareDialog({ item, onClose, onNotify }: ShareDialogProps) {
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    padding: '6px 8px',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    padding: '8px 10px',
                     background: 'var(--nc-surface)',
                     borderRadius: 'var(--nc-radius)',
                   }}
                 >
-                  <span>{s.username}</span>
+                  <span style={{ fontWeight: 500 }}>{s.username}</span>
                   <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                     <select
                       className="nc-select"
@@ -199,11 +199,15 @@ export function ShareDialog({ item, onClose, onNotify }: ShareDialogProps) {
                           .then(loadState)
                       }
                     >
-                      <option value="view">Can View</option>
-                      <option value="edit">Can Edit</option>
+                      <option value="view">Can view</option>
+                      <option value="edit">Can edit</option>
                     </select>
-                    <button className="nc-btn" onClick={() => void handleRevokeUser(s.user_id)}>
-                      Revoke
+                    <button
+                      type="button"
+                      className="nc-btn"
+                      onClick={() => void handleRevokeUser(s.user_id)}
+                    >
+                      Remove
                     </button>
                   </div>
                 </div>
@@ -212,53 +216,55 @@ export function ShareDialog({ item, onClose, onNotify }: ShareDialogProps) {
           )}
         </div>
 
-        {/* Anonymous Read-Only Public Share */}
         <div
           style={{
-            padding: '12px',
+            padding: '14px',
             background: 'var(--nc-bg)',
             border: '1px solid var(--nc-border)',
             borderRadius: 'var(--nc-radius)',
             display: 'flex',
             flexDirection: 'column',
-            gap: '8px',
+            gap: '10px',
           }}
         >
-          <div className="nc-mono-label">Anonymous Read-Only Link</div>
-          <div style={{ fontSize: '13px', color: 'var(--nc-text-muted)' }}>
-            Anyone with this secret link can view ONLY this item in read-only mode. No other files,
-            users, or backlinks are exposed.
-          </div>
+          <div className="nc-section-label">Anonymous read-only link</div>
+          <p style={{ margin: 0, fontSize: '13px', color: 'var(--nc-text-muted)' }}>
+            Anyone with this link can view only this item in read-only mode. No other items, users,
+            or backlinks are accessible.
+          </p>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <button
+              type="button"
               className="nc-btn nc-btn-primary"
               onClick={() => void handleCreateOrRotatePublic()}
             >
-              {publicActive ? 'Regenerate Link' : 'Create Public Link'}
+              {publicActive ? 'Regenerate link' : 'Create public link'}
             </button>
             {publicActive && (
               <button
-                className="nc-btn"
-                style={{ borderColor: 'var(--nc-danger)', color: 'var(--nc-danger)' }}
+                type="button"
+                className="nc-btn nc-btn-danger"
                 onClick={() => void handleRevokePublic()}
               >
-                Disable Link
+                Disable link
               </button>
             )}
           </div>
 
           {generatedUrl && (
-            <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+            <div style={{ display: 'flex', gap: '6px' }}>
               <input className="nc-input" style={{ flex: 1 }} readOnly value={generatedUrl} />
               <button
+                type="button"
                 className="nc-btn"
                 onClick={() => {
                   void navigator.clipboard.writeText(generatedUrl);
                   onNotify('Copied link to clipboard', 'success');
                 }}
               >
-                Copy
+                <Icon name="copy" size={14} />
+                <span>Copy</span>
               </button>
             </div>
           )}

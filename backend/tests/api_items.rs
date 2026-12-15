@@ -338,3 +338,98 @@ async fn multiuser_quotas_admin_sharing_and_anonymous_route_safety() {
     let (status, _, _) = send_req(&app, "GET", "/api/v1/items", Some(&bob_c), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn app_update_config_and_check_modes() {
+    let pool = init_pool("sqlite::memory:").await.unwrap();
+    let app = build_router(pool, None);
+
+    // Setup admin + regular user
+    let (status, _, admin_c) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "username": "admin", "password": "admin-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let admin_c = admin_c.unwrap();
+
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/admin/users",
+        Some(&admin_c),
+        Some(json!({ "username": "member", "password": "member-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _, member_c) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "member", "password": "member-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let member_c = member_c.unwrap();
+
+    // Non-admin blocked from reading/updating config
+    let (status, _, _) =
+        send_req(&app, "GET", "/api/v1/admin/update-config", Some(&member_c), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Admin configures manual mode
+    let fake_sha = "a".repeat(64);
+    let (status, cfg, _) = send_req(
+        &app,
+        "PUT",
+        "/api/v1/admin/update-config",
+        Some(&admin_c),
+        Some(json!({
+            "mode": "manual",
+            "manual_version_name": "0.2.0",
+            "manual_version_code": 10,
+            "manual_apk_url": "https://example.com/notecraft-0.2.0.apk",
+            "manual_sha256": fake_sha,
+            "manual_notes": "Security update",
+            "mandatory": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cfg["mode"], "manual");
+
+    // Client on older version sees update_available = true
+    let (status, check_old, _) =
+        send_req(&app, "GET", "/api/v1/app/update?version_code=5", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(check_old["update_available"], true);
+    assert_eq!(check_old["latest_version_code"], 10);
+    assert_eq!(check_old["sha256"], fake_sha);
+    assert_eq!(check_old["mandatory"], true);
+
+    // Client on latest version sees update_available = false
+    let (status, check_curr, _) =
+        send_req(&app, "GET", "/api/v1/app/update?version_code=10", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(check_curr["update_available"], false);
+
+    // Disabled mode returns update_available = false
+    let (status, _, _) = send_req(
+        &app,
+        "PUT",
+        "/api/v1/admin/update-config",
+        Some(&admin_c),
+        Some(json!({ "mode": "disabled" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, check_disabled, _) =
+        send_req(&app, "GET", "/api/v1/app/update?version_code=1", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(check_disabled["update_available"], false);
+}

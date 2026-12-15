@@ -53,21 +53,24 @@ export function DailyNotesPanel({ host }: PanelProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
       <button
+        type="button"
         className="nc-btn nc-btn-primary"
-        style={{ width: '100%', justifyContent: 'center' }}
+        style={{ width: '100%' }}
         onClick={() => void openOrCreateDailyNote(host, todayISO())}
       >
-        📅 Today ({todayISO()})
+        Today ({todayISO()})
       </button>
       <div style={{ display: 'flex', gap: '6px' }}>
         <input
           className="nc-input"
           type="date"
+          aria-label="Jump to daily note date"
           style={{ flex: 1, fontSize: '12px' }}
           value={selectedDate}
           onChange={(e) => setSelectedDate(e.target.value)}
         />
         <button
+          type="button"
           className="nc-btn"
           style={{ fontSize: '12px' }}
           onClick={() => {

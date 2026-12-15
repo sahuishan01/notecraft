@@ -90,7 +90,7 @@ export function DatabaseView({ item, host, readOnly = false, onChange }: ItemEdi
     schema.columns.find((c) => c.type === 'select');
 
   return (
-    <div style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+    <div className="nc-db-container">
       <div
         style={{
           display: 'flex',
@@ -100,36 +100,32 @@ export function DatabaseView({ item, host, readOnly = false, onChange }: ItemEdi
           gap: '12px',
         }}
       >
-        <div>
-          <div className="nc-mono-label">Database</div>
+        <div style={{ minWidth: '180px', flex: 1 }}>
+          <div className="nc-mono-meta">Database</div>
           <input
-            className="nc-input"
+            className="nc-note-title"
             readOnly={readOnly}
-            style={{
-              fontSize: '22px',
-              fontWeight: 700,
-              border: 'none',
-              background: 'transparent',
-              padding: '4px 0',
-            }}
+            style={{ fontSize: '22px', marginBottom: 0 }}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onBlur={() => {
-              if (title.trim() && title !== item.title) {
+              if (!readOnly && title.trim() && title !== item.title) {
                 void onChange({ title: title.trim() });
               }
             }}
           />
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <button
+            type="button"
             className={`nc-btn ${schema.activeView === 'table' ? 'nc-btn-primary' : ''}`}
             onClick={() => void saveSchema({ ...schema, activeView: 'table' })}
           >
             Table
           </button>
           <button
+            type="button"
             className={`nc-btn ${schema.activeView === 'kanban' ? 'nc-btn-primary' : ''}`}
             onClick={() => void saveSchema({ ...schema, activeView: 'kanban' })}
           >
@@ -137,11 +133,15 @@ export function DatabaseView({ item, host, readOnly = false, onChange }: ItemEdi
           </button>
           {!readOnly && (
             <>
-              <button className="nc-btn" onClick={() => setAddingCol((v) => !v)}>
+              <button type="button" className="nc-btn" onClick={() => setAddingCol((v) => !v)}>
                 + Column
               </button>
-              <button className="nc-btn nc-btn-primary" onClick={() => void handleCreateRecord()}>
-                + New Row
+              <button
+                type="button"
+                className="nc-btn nc-btn-primary"
+                onClick={() => void handleCreateRecord()}
+              >
+                + New row
               </button>
             </>
           )}

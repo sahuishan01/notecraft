@@ -16,6 +16,6 @@ describe('plugin-whiteboard sceneHelpers', () => {
   it('parses empty content into safe defaults', () => {
     const parsed = parseInitialScene({});
     expect(parsed.elements).toEqual([]);
-    expect(parsed.appState.viewBackgroundColor).toBe('#0f1115');
+    expect(parsed.appState.viewBackgroundColor).toBe('#1d211f');
   });
 });

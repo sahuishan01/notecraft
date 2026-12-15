@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Item, PluginHostAPI } from '../sdk';
 import { api, type PublicSharedItemResponse } from './api';
+import { Icon } from './icons';
 import { PluginHost } from './pluginHost';
+import { useTheme } from './theme';
 import { builtInPlugins } from '../plugins/registry';
 
 interface PublicShareViewProps {
@@ -9,6 +11,7 @@ interface PublicShareViewProps {
 }
 
 export function PublicShareView({ token }: PublicShareViewProps) {
+  const { theme, toggleTheme } = useTheme();
   const [host] = useState(() => {
     const h = new PluginHost(builtInPlugins);
     h.initAll([]);
@@ -108,56 +111,54 @@ export function PublicShareView({ token }: PublicShareViewProps) {
     };
   }, [data]);
 
-  if (error) {
-    return (
-      <div style={{ padding: '48px', textAlign: 'center', color: 'var(--nc-text-muted)' }}>
-        <div className="nc-mono-label">Public Share</div>
-        <h2 style={{ color: 'var(--nc-text)' }}>Link unavailable or expired</h2>
-        <p>{error}</p>
-      </div>
-    );
-  }
-
-  if (!item) {
-    return (
-      <div style={{ padding: '48px', textAlign: 'center', color: 'var(--nc-text-muted)' }}>
-        Loading shared item...
-      </div>
-    );
-  }
-
-  const reg = host.getItemType(item.type);
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <header
-        style={{
-          padding: '10px 18px',
-          background: 'var(--nc-surface)',
-          borderBottom: '1px solid var(--nc-border)',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <span className="nc-mono-label">NOTECRAFT · PUBLIC READ-ONLY SHARE</span>
+    <div className="nc-workspace" style={{ height: '100dvh' }}>
+      <header className="nc-topbar">
+        <div className="nc-topbar-left">
+          <Icon name="lock" size={16} style={{ color: 'var(--nc-text-muted)' }} />
+          <span className="nc-topbar-title">
+            {item ? item.title : 'NoteCraft Public Share'}
+          </span>
+          <span className="nc-pill">Read-only</span>
         </div>
-        <a className="nc-btn" href="/">
-          Sign In
-        </a>
+        <div className="nc-topbar-right">
+          <button
+            type="button"
+            className="nc-icon-btn"
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+            onClick={toggleTheme}
+          >
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
+          </button>
+          <a className="nc-btn" href="/">
+            Sign in
+          </a>
+        </div>
       </header>
-      <main style={{ flex: 1, overflowY: 'auto' }}>
-        {reg ? (
-          <reg.Editor
-            item={item}
-            host={readOnlyHost}
-            readOnly={true}
-            onChange={async () => item}
-          />
-        ) : (
-          <pre style={{ padding: '24px' }}>{JSON.stringify(item, null, 2)}</pre>
-        )}
+
+      <main className="nc-main-pane">
+        {error ? (
+          <div className="nc-empty-state">
+            <h2 style={{ margin: 0 }}>Link unavailable or expired</h2>
+            <p style={{ margin: 0, color: 'var(--nc-text-muted)' }}>{error}</p>
+          </div>
+        ) : !item ? (
+          <div className="nc-empty-state">
+            <div style={{ color: 'var(--nc-text-muted)' }}>Loading shared item...</div>
+          </div>
+        ) : (() => {
+            const reg = host.getItemType(item.type);
+            return reg ? (
+              <reg.Editor
+                item={item}
+                host={readOnlyHost}
+                readOnly={true}
+                onChange={async () => item}
+              />
+            ) : (
+              <pre style={{ padding: '24px' }}>{JSON.stringify(item, null, 2)}</pre>
+            );
+          })()}
       </main>
     </div>
   );

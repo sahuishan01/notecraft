@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { api, formatBytes, type AuthUser, type UserSummary } from './api';
+import { api, formatBytes, type AppUpdateConfig, type AuthUser, type UserSummary } from './api';
+import { Icon } from './icons';
 
 interface AdminPanelProps {
   currentUser: AuthUser;
@@ -23,12 +24,18 @@ export function AdminPanel({
   const [role, setRole] = useState<'user' | 'admin'>('user');
   const [quotaMb, setQuotaMb] = useState(500);
   const [quotaDrafts, setQuotaDrafts] = useState<Record<string, number>>({});
+  const [updateCfg, setUpdateCfg] = useState<AppUpdateConfig | null>(null);
+  const [savingUpdateCfg, setSavingUpdateCfg] = useState(false);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const rows = await api.admin.listUsers();
+      const [rows, cfg] = await Promise.all([
+        api.admin.listUsers(),
+        api.admin.getUpdateConfig().catch(() => null),
+      ]);
       setUsers(rows);
+      if (cfg) setUpdateCfg(cfg);
       const drafts: Record<string, number> = {};
       for (const u of rows) {
         drafts[u.id] = Math.max(1, Math.round(u.quota_bytes / MB));
@@ -120,59 +127,64 @@ export function AdminPanel({
     }
   };
 
+  const handleSaveUpdateConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!updateCfg) return;
+    setSavingUpdateCfg(true);
+    try {
+      const saved = await api.admin.saveUpdateConfig(updateCfg);
+      setUpdateCfg(saved);
+      onNotify('Android auto-update configuration saved', 'success');
+    } catch (err) {
+      onNotify((err as Error).message, 'error');
+    } finally {
+      setSavingUpdateCfg(false);
+    }
+  };
+
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.65)',
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
-        zIndex: 1050,
-      }}
-      onClick={onClose}
-    >
+    <div className="nc-modal-overlay" onClick={onClose}>
       <div
-        style={{
-          width: 'min(920px, 95vw)',
-          maxHeight: '86vh',
-          overflowY: 'auto',
-          background: 'var(--nc-surface)',
-          border: '1px solid var(--nc-border)',
-          borderRadius: '10px',
-          padding: '20px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '18px',
-        }}
+        className="nc-modal nc-modal--wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label="User management and space quotas"
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
-            <div className="nc-mono-label">Administration</div>
-            <h2 style={{ margin: '4px 0 0 0', fontSize: '18px' }}>User Management & Space Quotas</h2>
+            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>
+              Users & storage quotas
+            </h2>
+            <div style={{ fontSize: '13px', color: 'var(--nc-text-muted)', marginTop: '2px' }}>
+              Create accounts, assign roles, and control per-user space allocation.
+            </div>
           </div>
-          <button className="nc-btn" onClick={onClose}>
-            Close
+          <button
+            type="button"
+            className="nc-icon-btn"
+            aria-label="Close admin panel"
+            onClick={onClose}
+          >
+            <Icon name="close" size={18} />
           </button>
         </div>
 
         <form
           onSubmit={handleCreateUser}
           style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '8px',
-            alignItems: 'flex-end',
-            padding: '12px',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+            gap: '10px',
+            alignItems: 'end',
+            padding: '14px',
             background: 'var(--nc-bg)',
             border: '1px solid var(--nc-border)',
             borderRadius: 'var(--nc-radius)',
           }}
         >
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span className="nc-mono-label">Username</span>
+            <span className="nc-section-label">Username</span>
             <input
               className="nc-input"
               required
@@ -183,7 +195,7 @@ export function AdminPanel({
             />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span className="nc-mono-label">Password</span>
+            <span className="nc-section-label">Password</span>
             <input
               className="nc-input"
               type="password"
@@ -195,7 +207,7 @@ export function AdminPanel({
             />
           </label>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            <span className="nc-mono-label">Role</span>
+            <span className="nc-section-label">Role</span>
             <select
               className="nc-select"
               value={role}
@@ -205,8 +217,8 @@ export function AdminPanel({
               <option value="admin">Admin</option>
             </select>
           </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', width: '110px' }}>
-            <span className="nc-mono-label">Quota (MB)</span>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <span className="nc-section-label">Quota (MB)</span>
             <input
               className="nc-input"
               type="number"
@@ -216,139 +228,358 @@ export function AdminPanel({
             />
           </label>
           <button type="submit" className="nc-btn nc-btn-primary">
-            + Create User
+            <Icon name="plus" size={14} />
+            <span>Create user</span>
           </button>
         </form>
 
         {loading ? (
           <div style={{ color: 'var(--nc-text-muted)' }}>Loading users...</div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--nc-border)' }}>
-                  <th style={{ textAlign: 'left', padding: '8px' }}>
-                    <span className="nc-mono-label">User</span>
-                  </th>
-                  <th style={{ textAlign: 'left', padding: '8px' }}>
-                    <span className="nc-mono-label">Role</span>
-                  </th>
-                  <th style={{ textAlign: 'left', padding: '8px' }}>
-                    <span className="nc-mono-label">Space Usage</span>
-                  </th>
-                  <th style={{ textAlign: 'left', padding: '8px' }}>
-                    <span className="nc-mono-label">Quota (MB)</span>
-                  </th>
-                  <th style={{ textAlign: 'left', padding: '8px' }}>
-                    <span className="nc-mono-label">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((u) => {
-                  const pct = Math.min(100, Math.round((u.used_bytes / Math.max(1, u.quota_bytes)) * 100));
-                  return (
-                    <tr key={u.id} style={{ borderBottom: '1px solid var(--nc-border)' }}>
-                      <td style={{ padding: '8px' }}>
+          <>
+            {/* Desktop Table */}
+            <div className="nc-admin-table-wrap" style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--nc-border)' }}>
+                    <th style={{ textAlign: 'left', padding: '8px' }}>
+                      <span className="nc-section-label">User</span>
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '8px' }}>
+                      <span className="nc-section-label">Role</span>
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '8px' }}>
+                      <span className="nc-section-label">Storage used</span>
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '8px' }}>
+                      <span className="nc-section-label">Quota (MB)</span>
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '8px' }}>
+                      <span className="nc-section-label">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((u) => {
+                    const pct = Math.min(
+                      100,
+                      Math.round((u.used_bytes / Math.max(1, u.quota_bytes)) * 100),
+                    );
+                    return (
+                      <tr key={u.id} style={{ borderBottom: '1px solid var(--nc-border)' }}>
+                        <td style={{ padding: '10px 8px' }}>
+                          <strong>{u.username}</strong>
+                          <div className="nc-mono-meta">
+                            {u.item_count} items · {u.is_active ? 'active' : 'suspended'}
+                          </div>
+                        </td>
+                        <td style={{ padding: '10px 8px' }}>
+                          <button
+                            type="button"
+                            className={`nc-btn ${u.role === 'admin' ? 'nc-btn-primary' : ''}`}
+                            style={{ padding: '4px 9px', fontSize: '12px' }}
+                            onClick={() => void handleToggleRole(u)}
+                          >
+                            {u.role}
+                          </button>
+                        </td>
+                        <td style={{ padding: '10px 8px', minWidth: '170px' }}>
+                          <div className="nc-mono-meta" style={{ marginBottom: '4px' }}>
+                            {formatBytes(u.used_bytes)} / {formatBytes(u.quota_bytes)} ({pct}%)
+                          </div>
+                          <div className="nc-quota-track">
+                            <div
+                              className={`nc-quota-fill ${pct > 90 ? 'nc-quota-fill--warn' : ''}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td style={{ padding: '10px 8px' }}>
+                          <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                            <input
+                              className="nc-input"
+                              type="number"
+                              min={1}
+                              style={{ width: '76px', padding: '4px 6px' }}
+                              value={quotaDrafts[u.id] ?? 500}
+                              onChange={(e) =>
+                                setQuotaDrafts((prev) => ({
+                                  ...prev,
+                                  [u.id]: Number(e.target.value) || 1,
+                                }))
+                              }
+                            />
+                            <button
+                              type="button"
+                              className="nc-btn"
+                              onClick={() => void handleUpdateQuota(u)}
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </td>
+                        <td style={{ padding: '10px 8px' }}>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="nc-btn"
+                              onClick={() => void handleResetPassword(u)}
+                            >
+                              Reset password
+                            </button>
+                            {u.id !== currentUser.id && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="nc-btn"
+                                  onClick={() => void handleToggleActive(u)}
+                                >
+                                  {u.is_active ? 'Suspend' : 'Activate'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="nc-btn nc-btn-danger"
+                                  onClick={() => void handleDeleteUser(u)}
+                                >
+                                  Delete
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile User Cards */}
+            <div className="nc-admin-cards">
+              {users.map((u) => {
+                const pct = Math.min(
+                  100,
+                  Math.round((u.used_bytes / Math.max(1, u.quota_bytes)) * 100),
+                );
+                return (
+                  <div
+                    key={u.id}
+                    style={{
+                      padding: '12px',
+                      background: 'var(--nc-bg)',
+                      border: '1px solid var(--nc-border)',
+                      borderRadius: 'var(--nc-radius)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '10px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <div>
                         <strong>{u.username}</strong>
-                        <div className="nc-mono-label">
+                        <div className="nc-mono-meta">
                           {u.item_count} items · {u.is_active ? 'active' : 'suspended'}
                         </div>
-                      </td>
-                      <td style={{ padding: '8px' }}>
-                        <button
-                          className={`nc-btn ${u.role === 'admin' ? 'nc-btn-primary' : ''}`}
-                          style={{ padding: '4px 8px', fontSize: '12px' }}
-                          onClick={() => void handleToggleRole(u)}
-                        >
-                          {u.role}
-                        </button>
-                      </td>
-                      <td style={{ padding: '8px', minWidth: '170px' }}>
-                        <div style={{ fontSize: '12px', marginBottom: '4px' }}>
-                          {formatBytes(u.used_bytes)} / {formatBytes(u.quota_bytes)} ({pct}%)
-                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`nc-btn ${u.role === 'admin' ? 'nc-btn-primary' : ''}`}
+                        onClick={() => void handleToggleRole(u)}
+                      >
+                        {u.role}
+                      </button>
+                    </div>
+
+                    <div>
+                      <div className="nc-mono-meta" style={{ marginBottom: '4px' }}>
+                        {formatBytes(u.used_bytes)} / {formatBytes(u.quota_bytes)} ({pct}%)
+                      </div>
+                      <div className="nc-quota-track">
                         <div
-                          style={{
-                            height: '6px',
-                            background: 'var(--nc-bg)',
-                            borderRadius: '4px',
-                            overflow: 'hidden',
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: `${pct}%`,
-                              height: '100%',
-                              background: pct > 90 ? 'var(--nc-danger)' : 'var(--nc-accent)',
-                            }}
-                          />
-                        </div>
-                      </td>
-                      <td style={{ padding: '8px' }}>
-                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                          <input
-                            className="nc-input"
-                            type="number"
-                            min={1}
-                            style={{ width: '76px', padding: '4px 6px' }}
-                            value={quotaDrafts[u.id] ?? 500}
-                            onChange={(e) =>
-                              setQuotaDrafts((prev) => ({
-                                ...prev,
-                                [u.id]: Number(e.target.value) || 1,
-                              }))
-                            }
-                          />
+                          className={`nc-quota-fill ${pct > 90 ? 'nc-quota-fill--warn' : ''}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <input
+                        className="nc-input"
+                        type="number"
+                        min={1}
+                        style={{ flex: 1 }}
+                        value={quotaDrafts[u.id] ?? 500}
+                        onChange={(e) =>
+                          setQuotaDrafts((prev) => ({
+                            ...prev,
+                            [u.id]: Number(e.target.value) || 1,
+                          }))
+                        }
+                      />
+                      <button
+                        type="button"
+                        className="nc-btn"
+                        onClick={() => void handleUpdateQuota(u)}
+                      >
+                        Save MB
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="nc-btn"
+                        onClick={() => void handleResetPassword(u)}
+                      >
+                        Reset password
+                      </button>
+                      {u.id !== currentUser.id && (
+                        <>
                           <button
+                            type="button"
                             className="nc-btn"
-                            style={{ padding: '4px 8px', fontSize: '12px' }}
-                            onClick={() => void handleUpdateQuota(u)}
+                            onClick={() => void handleToggleActive(u)}
                           >
-                            Save
+                            {u.is_active ? 'Suspend' : 'Activate'}
                           </button>
-                        </div>
-                      </td>
-                      <td style={{ padding: '8px' }}>
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                           <button
-                            className="nc-btn"
-                            style={{ padding: '4px 8px', fontSize: '12px' }}
-                            onClick={() => void handleResetPassword(u)}
+                            type="button"
+                            className="nc-btn nc-btn-danger"
+                            onClick={() => void handleDeleteUser(u)}
                           >
-                            Reset PW
+                            Delete
                           </button>
-                          {u.id !== currentUser.id && (
-                            <>
-                              <button
-                                className="nc-btn"
-                                style={{ padding: '4px 8px', fontSize: '12px' }}
-                                onClick={() => void handleToggleActive(u)}
-                              >
-                                {u.is_active ? 'Suspend' : 'Activate'}
-                              </button>
-                              <button
-                                className="nc-btn"
-                                style={{
-                                  padding: '4px 8px',
-                                  fontSize: '12px',
-                                  borderColor: 'var(--nc-danger)',
-                                  color: 'var(--nc-danger)',
-                                }}
-                                onClick={() => void handleDeleteUser(u)}
-                              >
-                                Delete
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {updateCfg && (
+          <form
+            onSubmit={handleSaveUpdateConfig}
+            style={{
+              padding: '14px',
+              background: 'var(--nc-bg)',
+              border: '1px solid var(--nc-border)',
+              borderRadius: 'var(--nc-radius)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Android App Auto-Update Source</h3>
+                <div style={{ fontSize: '12.5px', color: 'var(--nc-text-muted)' }}>
+                  Controls where Android clients check and download signed APK updates.
+                </div>
+              </div>
+              <select
+                className="nc-select"
+                value={updateCfg.mode}
+                onChange={(e) =>
+                  setUpdateCfg({
+                    ...updateCfg,
+                    mode: e.target.value as AppUpdateConfig['mode'],
+                  })
+                }
+              >
+                <option value="github_releases">GitHub Releases</option>
+                <option value="manual">Manual HTTPS URL</option>
+                <option value="disabled">Disabled</option>
+              </select>
+            </div>
+
+            {updateCfg.mode === 'github_releases' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span className="nc-section-label">GitHub repo (owner/name)</span>
+                  <input
+                    className="nc-input"
+                    value={updateCfg.github_repo}
+                    onChange={(e) => setUpdateCfg({ ...updateCfg, github_repo: e.target.value })}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span className="nc-section-label">Release tag prefix</span>
+                  <input
+                    className="nc-input"
+                    value={updateCfg.tag_prefix}
+                    onChange={(e) => setUpdateCfg({ ...updateCfg, tag_prefix: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
+
+            {updateCfg.mode === 'manual' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span className="nc-section-label">Version name</span>
+                  <input
+                    className="nc-input"
+                    value={updateCfg.manual_version_name}
+                    placeholder="0.2.0"
+                    onChange={(e) => setUpdateCfg({ ...updateCfg, manual_version_name: e.target.value })}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span className="nc-section-label">Version code</span>
+                  <input
+                    className="nc-input"
+                    type="number"
+                    min={1}
+                    value={updateCfg.manual_version_code}
+                    onChange={(e) =>
+                      setUpdateCfg({ ...updateCfg, manual_version_code: Number(e.target.value) || 0 })
+                    }
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span className="nc-section-label">APK HTTPS URL</span>
+                  <input
+                    className="nc-input"
+                    value={updateCfg.manual_apk_url}
+                    placeholder="https://..."
+                    onChange={(e) => setUpdateCfg({ ...updateCfg, manual_apk_url: e.target.value })}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span className="nc-section-label">Expected SHA-256 (64 hex)</span>
+                  <input
+                    className="nc-input"
+                    value={updateCfg.manual_sha256}
+                    placeholder="64 hex chars"
+                    onChange={(e) => setUpdateCfg({ ...updateCfg, manual_sha256: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                <input
+                  type="checkbox"
+                  checked={updateCfg.mandatory}
+                  onChange={(e) => setUpdateCfg({ ...updateCfg, mandatory: e.target.checked })}
+                />
+                <span>Mark update as mandatory</span>
+              </label>
+              <button type="submit" className="nc-btn nc-btn-primary" disabled={savingUpdateCfg}>
+                {savingUpdateCfg ? 'Saving...' : 'Save update settings'}
+              </button>
+            </div>
+          </form>
         )}
       </div>
     </div>

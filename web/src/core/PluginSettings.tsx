@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Icon } from './icons';
 import type { PluginHost } from './pluginHost';
 
 interface PluginSettingsProps {
@@ -11,44 +12,28 @@ export function PluginSettings({ host, onClose }: PluginSettingsProps) {
   const plugins = host.getPluginList();
 
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.6)',
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
-        zIndex: 1000,
-      }}
-      onClick={onClose}
-    >
+    <div className="nc-modal-overlay" onClick={onClose}>
       <div
-        style={{
-          width: 'min(640px, 92vw)',
-          maxHeight: '80vh',
-          overflowY: 'auto',
-          background: 'var(--nc-surface)',
-          border: '1px solid var(--nc-border)',
-          borderRadius: '10px',
-          padding: '18px',
-        }}
+        className="nc-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Plugin manager"
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '14px',
-          }}
-        >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
-            <div className="nc-mono-label">Plugin Registry</div>
-            <h2 style={{ margin: '4px 0 0 0', fontSize: '18px' }}>Installed Plugins</h2>
+            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>Installed plugins</h2>
+            <div style={{ fontSize: '13px', color: 'var(--nc-text-muted)', marginTop: '2px' }}>
+              Enable or disable workspace capabilities independently.
+            </div>
           </div>
-          <button className="nc-btn" onClick={onClose}>
-            Close
+          <button
+            type="button"
+            className="nc-icon-btn"
+            aria-label="Close plugin manager"
+            onClick={onClose}
+          >
+            <Icon name="close" size={18} />
           </button>
         </div>
 
@@ -61,23 +46,23 @@ export function PluginSettings({ host, onClose }: PluginSettingsProps) {
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 gap: '12px',
-                padding: '12px',
+                padding: '12px 14px',
                 background: 'var(--nc-bg)',
                 border: '1px solid var(--nc-border)',
                 borderRadius: 'var(--nc-radius)',
               }}
             >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <strong>{manifest.name}</strong>
-                  <span className="nc-mono-label">v{manifest.version}</span>
-                  <span className="nc-mono-label">{manifest.id}</span>
+                  <span className="nc-mono-meta">v{manifest.version}</span>
                 </div>
                 <div style={{ color: 'var(--nc-text-muted)', fontSize: '13px', marginTop: '4px' }}>
                   {manifest.description}
                 </div>
               </div>
               <button
+                type="button"
                 className={`nc-btn ${enabled ? 'nc-btn-primary' : ''}`}
                 disabled={busyId === manifest.id}
                 onClick={async () => {

@@ -1,0 +1,110 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+
+vi.mock('@excalidraw/excalidraw', () => ({
+  Excalidraw: () => <div data-testid="excalidraw-mock" />,
+}));
+
+import { Shell } from './Shell';
+
+describe('Shell & AuthGate responsive UI', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    document.documentElement.setAttribute('data-theme', 'dark');
+    window.history.replaceState({}, '', '/');
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('renders AuthGate on unauthenticated session and toggles theme', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ authenticated: false, needs_setup: false, user: null }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    render(<Shell />);
+    await screen.findByText('Sign in to workspace');
+
+    const themeBtn = screen.getByRole('button', { name: /Switch to light theme/i });
+    fireEvent.click(themeBtn);
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(localStorage.getItem('notecraft-theme')).toBe('light');
+  });
+
+  it('requires two-step inline confirmation before deleting an item', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/v1/plugins') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url === '/api/v1/items') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'n1',
+              type: 'note',
+              title: 'Sprint Plan',
+              parent_id: null,
+              owner_id: 'u1',
+              owner_username: 'admin',
+              access_role: 'owner',
+              properties: {},
+              content: { type: 'doc', content: [] },
+              search_text: '',
+              sort_order: 0,
+              is_archived: false,
+              created_at: 1,
+              updated_at: 1,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items/n1' && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await waitFor(() => expect(screen.getAllByText('Sprint Plan').length).toBeGreaterThan(0));
+
+    const firstTrashBtn = screen.getByRole('button', { name: 'Delete Sprint Plan' });
+    fireEvent.click(firstTrashBtn);
+
+    // Must not call DELETE yet; confirmation button must appear
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/v1/items/n1', expect.objectContaining({ method: 'DELETE' }));
+
+    const confirmBtn = screen.getByRole('button', { name: 'Confirm delete Sprint Plan' });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/items/n1',
+        expect.objectContaining({ method: 'DELETE' }),
+      ),
+    );
+  });
+});

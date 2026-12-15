@@ -31,7 +31,7 @@ export function serializeScene(
   return {
     elements: [...activeElements],
     appState: {
-      viewBackgroundColor: appState.viewBackgroundColor ?? '#0f1115',
+      viewBackgroundColor: appState.viewBackgroundColor ?? '#1d211f',
       gridSize: appState.gridSize ?? null,
     },
   };
@@ -49,7 +49,7 @@ export function parseInitialScene(content: Record<string, unknown>): SerializedS
       viewBackgroundColor:
         typeof rawAppState.viewBackgroundColor === 'string'
           ? rawAppState.viewBackgroundColor
-          : '#0f1115',
+          : '#1d211f',
       gridSize:
         typeof rawAppState.gridSize === 'number' ? rawAppState.gridSize : null,
     },

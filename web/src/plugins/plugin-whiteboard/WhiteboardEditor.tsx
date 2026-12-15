@@ -4,9 +4,14 @@ import '@excalidraw/excalidraw/index.css';
 import type { ItemEditorProps } from '../../sdk';
 import { extractBoardSearchText, parseInitialScene, serializeScene } from './sceneHelpers';
 
+function readDomTheme(): 'light' | 'dark' {
+  return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+}
+
 export function WhiteboardEditor({ item, readOnly = false, onChange }: ItemEditorProps) {
   const [title, setTitle] = useState(item.title);
   const [saving, setSaving] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(readDomTheme);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestTitleRef = useRef(title);
   latestTitleRef.current = title;
@@ -15,7 +20,13 @@ export function WhiteboardEditor({ item, readOnly = false, onChange }: ItemEdito
   const latestSceneRef = useRef(initialScene);
 
   useEffect(() => {
+    const onThemeChanged = (e: Event) => {
+      const detail = (e as CustomEvent<'light' | 'dark'>).detail;
+      setTheme(detail === 'light' ? 'light' : 'dark');
+    };
+    window.addEventListener('notecraft:theme-changed', onThemeChanged);
     return () => {
+      window.removeEventListener('notecraft:theme-changed', onThemeChanged);
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
   }, []);
@@ -44,24 +55,26 @@ export function WhiteboardEditor({ item, readOnly = false, onChange }: ItemEdito
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '8px 16px',
+          padding: '8px 14px',
           borderBottom: '1px solid var(--nc-border)',
           background: 'var(--nc-surface)',
-          gap: '12px',
+          gap: '10px',
+          flexWrap: 'wrap',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1 }}>
-          <span className="nc-mono-label">Board</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '160px' }}>
+          <span className="nc-mono-meta">Board</span>
           <input
             className="nc-input"
             readOnly={readOnly}
-            style={{ fontWeight: 600, minWidth: '220px' }}
+            aria-label="Board title"
+            style={{ fontWeight: 600, flex: 1, maxWidth: '340px' }}
             value={title}
             onChange={(e) => {
               const next = e.target.value;
@@ -70,16 +83,21 @@ export function WhiteboardEditor({ item, readOnly = false, onChange }: ItemEdito
             }}
           />
         </div>
-        <span className="nc-mono-label">{saving ? 'Saving...' : 'Saved'}</span>
+        <span className="nc-mono-meta" aria-live="polite">
+          {readOnly ? 'Read-only' : saving ? 'Saving...' : 'Saved'}
+        </span>
       </div>
 
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <Excalidraw
-          theme="dark"
+          theme={theme}
           viewModeEnabled={readOnly}
           initialData={{
             elements: initialScene.elements as never,
-            appState: initialScene.appState as never,
+            appState: {
+              ...initialScene.appState,
+              viewBackgroundColor: theme === 'light' ? '#f4f1ea' : '#1d211f',
+            } as never,
           }}
           onChange={(elements, appState) => {
             if (readOnly) return;

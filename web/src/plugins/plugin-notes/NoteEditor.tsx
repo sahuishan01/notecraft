@@ -4,13 +4,13 @@ import StarterKit from '@tiptap/starter-kit';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import Placeholder from '@tiptap/extension-placeholder';
-import Link from '@tiptap/extension-link';
 import type { ItemEditorProps } from '../../sdk';
 import { extractWikilinkTitles, resolveWikilinkIds } from './wikilinkParser';
 
 export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEditorProps) {
   const [title, setTitle] = useState(item.title);
   const [saving, setSaving] = useState(false);
+  const [, setToolbarTick] = useState(0);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const titleRef = useRef(title);
   titleRef.current = title;
@@ -49,15 +49,19 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
   const editor = useEditor({
     editable: !readOnly,
     extensions: [
-      StarterKit,
+      StarterKit.configure({
+        link: { openOnClick: false },
+      }),
       TaskList,
       TaskItem.configure({ nested: true }),
       Placeholder.configure({
         placeholder: 'Write something, or type [[Item Title]] to link...',
       }),
-      Link.configure({ openOnClick: false }),
     ],
     content: initialContent,
+    onTransaction: () => {
+      setToolbarTick((t) => t + 1);
+    },
     onUpdate: ({ editor: ed }) => {
       if (readOnly) return;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -86,100 +90,90 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
   };
 
   return (
-    <div style={{ maxWidth: '820px', width: '100%', margin: '0 auto', padding: '24px 32px' }}>
+    <div className="nc-note-container">
       <div
         style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          marginBottom: '10px',
+          marginBottom: '6px',
         }}
       >
-        <span className="nc-mono-label">Note</span>
-        <span className="nc-mono-label">{saving ? 'Saving...' : 'Saved'}</span>
+        <span className="nc-mono-meta">Note</span>
+        <span className="nc-mono-meta" aria-live="polite">
+          {readOnly ? 'Read-only' : saving ? 'Saving...' : 'Saved'}
+        </span>
       </div>
 
       <input
-        className="nc-input"
+        className="nc-note-title"
         readOnly={readOnly}
-        style={{
-          width: '100%',
-          fontSize: '26px',
-          fontWeight: 700,
-          border: 'none',
-          background: 'transparent',
-          padding: '4px 0',
-          marginBottom: '12px',
-        }}
         value={title}
         placeholder="Untitled Note"
+        aria-label="Note title"
         onChange={(e) => handleTitleChange(e.target.value)}
       />
 
       {editor && !readOnly && (
         <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '6px',
-            paddingBottom: '12px',
-            marginBottom: '12px',
-            borderBottom: '1px solid var(--nc-border)',
-          }}
+          className="nc-editor-toolbar"
+          role="toolbar"
+          aria-label="Formatting"
+          onMouseDown={(e) => e.preventDefault()}
         >
           <button
             type="button"
             className={`nc-btn ${editor.isActive('heading', { level: 1 }) ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+            onClick={() => editor.chain().toggleHeading({ level: 1 }).run()}
           >
             H1
           </button>
           <button
             type="button"
             className={`nc-btn ${editor.isActive('heading', { level: 2 }) ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+            onClick={() => editor.chain().toggleHeading({ level: 2 }).run()}
           >
             H2
           </button>
           <button
             type="button"
             className={`nc-btn ${editor.isActive('bold') ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleBold().run()}
+            onClick={() => editor.chain().toggleBold().run()}
           >
             Bold
           </button>
           <button
             type="button"
             className={`nc-btn ${editor.isActive('italic') ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleItalic().run()}
+            onClick={() => editor.chain().toggleItalic().run()}
           >
             Italic
           </button>
           <button
             type="button"
             className={`nc-btn ${editor.isActive('bulletList') ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleBulletList().run()}
+            onClick={() => editor.chain().toggleBulletList().run()}
           >
             List
           </button>
           <button
             type="button"
             className={`nc-btn ${editor.isActive('taskList') ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleTaskList().run()}
+            onClick={() => editor.chain().toggleTaskList().run()}
           >
             Checklist
           </button>
           <button
             type="button"
             className={`nc-btn ${editor.isActive('codeBlock') ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+            onClick={() => editor.chain().toggleCodeBlock().run()}
           >
             Code
           </button>
           <button
             type="button"
             className={`nc-btn ${editor.isActive('blockquote') ? 'nc-btn-primary' : ''}`}
-            onClick={() => editor.chain().focus().toggleBlockquote().run()}
+            onClick={() => editor.chain().toggleBlockquote().run()}
           >
             Quote
           </button>

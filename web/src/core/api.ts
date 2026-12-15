@@ -75,6 +75,18 @@ export interface PublicSharedItemResponse {
   records: PublicSharedRecord[];
 }
 
+export interface AppUpdateConfig {
+  mode: 'github_releases' | 'manual' | 'disabled';
+  github_repo: string;
+  tag_prefix: string;
+  manual_version_name: string;
+  manual_version_code: number;
+  manual_apk_url: string;
+  manual_sha256: string;
+  manual_notes: string;
+  mandatory: boolean;
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -169,6 +181,15 @@ export const api = {
     deleteUser(id: string): Promise<void> {
       return request<void>(`/api/v1/admin/users/${encodeURIComponent(id)}`, {
         method: 'DELETE',
+      });
+    },
+    getUpdateConfig(): Promise<AppUpdateConfig> {
+      return request<AppUpdateConfig>('/api/v1/admin/update-config');
+    },
+    saveUpdateConfig(cfg: Partial<AppUpdateConfig> & { mode: AppUpdateConfig['mode'] }): Promise<AppUpdateConfig> {
+      return request<AppUpdateConfig>('/api/v1/admin/update-config', {
+        method: 'PUT',
+        body: JSON.stringify(cfg),
       });
     },
   },

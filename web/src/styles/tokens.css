@@ -1,20 +1,62 @@
-:root {
-  --nc-bg: #0f1115 !important;
-  --nc-surface: #171a21 !important;
-  --nc-surface-2: #1f242e !important;
-  --nc-border: #2b3240 !important;
-  --nc-text: #e6eaf2 !important;
-  --nc-text-muted: #939eb4 !important;
-  --nc-accent: #5b8cff !important;
-  --nc-accent-soft: rgba(91, 140, 255, 0.14) !important;
-  --nc-success: #3ecf8e !important;
-  --nc-danger: #f06565 !important;
-  --nc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
-  --nc-font-mono: 'Space Mono', ui-monospace, SFMono-Regular, monospace !important;
-  --nc-radius: 6px !important;
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --nc-bg: #1d211f !important;
+  --nc-surface: #242926 !important;
+  --nc-surface-2: #2d3330 !important;
+  --nc-border: #38403c !important;
+  --nc-border-strong: #49534e !important;
+  --nc-text: #e8e6df !important;
+  --nc-text-muted: #a3aba4 !important;
+  --nc-accent: #84ac97 !important;
+  --nc-accent-hover: #97bca8 !important;
+  --nc-accent-soft: rgba(132, 172, 151, 0.15) !important;
+  --nc-accent-contrast: #16201b !important;
+  --nc-focus: #84ac97 !important;
+  --nc-success: #7cb897 !important;
+  --nc-success-soft: rgba(124, 184, 151, 0.14) !important;
+  --nc-danger: #dc8a82 !important;
+  --nc-danger-soft: rgba(220, 138, 130, 0.15) !important;
+  --nc-shadow-lg: 0 24px 64px rgba(10, 14, 12, 0.45) !important;
+  --nc-backdrop: rgba(14, 18, 16, 0.62) !important;
 }
 
-* {
+[data-theme='light'] {
+  color-scheme: light;
+  --nc-bg: #f4f1ea !important;
+  --nc-surface: #ece8df !important;
+  --nc-surface-2: #e2ddd2 !important;
+  --nc-border: #d7d1c4 !important;
+  --nc-border-strong: #bfb7a7 !important;
+  --nc-text: #2a2d28 !important;
+  --nc-text-muted: #62675e !important;
+  --nc-accent: #4f7462 !important;
+  --nc-accent-hover: #416252 !important;
+  --nc-accent-soft: rgba(79, 116, 98, 0.12) !important;
+  --nc-accent-contrast: #fbf9f5 !important;
+  --nc-focus: #4f7462 !important;
+  --nc-success: #3e7b5b !important;
+  --nc-success-soft: rgba(62, 123, 91, 0.12) !important;
+  --nc-danger: #b5534b !important;
+  --nc-danger-soft: rgba(181, 83, 75, 0.11) !important;
+  --nc-shadow-lg: 0 20px 50px rgba(42, 45, 40, 0.12) !important;
+  --nc-backdrop: rgba(42, 45, 40, 0.36) !important;
+}
+
+:root {
+  --nc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+  --nc-font-mono: 'Space Mono', ui-monospace, SFMono-Regular, monospace !important;
+  --nc-radius-sm: 5px !important;
+  --nc-radius: 8px !important;
+  --nc-radius-lg: 12px !important;
+  --nc-topbar-h: 56px !important;
+  --nc-sidebar-w: 268px !important;
+  --nc-right-w: 280px !important;
+}
+
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -23,20 +65,34 @@ body,
 #root {
   margin: 0;
   padding: 0;
-  height: 100%;
+  height: 100dvh;
+  min-height: 100dvh;
   background: var(--nc-bg);
   color: var(--nc-text);
   font-family: var(--nc-font-sans);
   font-size: 14px;
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
 }
 
-.nc-mono-label {
+:focus-visible {
+  outline: 2px solid var(--nc-focus);
+  outline-offset: 2px;
+}
+
+.nc-mono-meta {
   font-family: var(--nc-font-mono) !important;
-  font-size: 11px !important;
-  letter-spacing: 0.06em !important;
-  text-transform: uppercase !important;
+  font-size: 11.5px !important;
   color: var(--nc-text-muted) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.nc-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nc-text-muted);
+  letter-spacing: 0.01em;
 }
 
 .nc-btn {
@@ -44,22 +100,77 @@ body,
   color: var(--nc-text);
   border: 1px solid var(--nc-border);
   border-radius: var(--nc-radius);
-  padding: 6px 10px;
+  padding: 7px 11px;
   font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.nc-btn:hover {
-  border-color: var(--nc-accent);
+.nc-btn:hover:not(:disabled) {
+  border-color: var(--nc-border-strong);
+  background: var(--nc-surface);
+}
+
+.nc-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .nc-btn-primary {
   background: var(--nc-accent);
   border-color: var(--nc-accent);
-  color: #ffffff;
+  color: var(--nc-accent-contrast);
+}
+
+.nc-btn-primary:hover:not(:disabled) {
+  background: var(--nc-accent-hover);
+  border-color: var(--nc-accent-hover);
+}
+
+.nc-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--nc-text-muted);
+}
+
+.nc-btn-ghost:hover:not(:disabled) {
+  background: var(--nc-surface-2);
+  border-color: transparent;
+  color: var(--nc-text);
+}
+
+.nc-btn-danger {
+  background: var(--nc-danger-soft);
+  border-color: var(--nc-danger);
+  color: var(--nc-danger);
+}
+
+.nc-icon-btn {
+  background: transparent;
+  color: var(--nc-text-muted);
+  border: 1px solid transparent;
+  border-radius: var(--nc-radius);
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.nc-icon-btn:hover:not(:disabled) {
+  background: var(--nc-surface-2);
+  color: var(--nc-text);
 }
 
 .nc-input,
@@ -68,59 +179,41 @@ body,
   color: var(--nc-text);
   border: 1px solid var(--nc-border);
   border-radius: var(--nc-radius);
-  padding: 6px 8px;
-  font-size: 13px;
+  padding: 8px 10px;
+  font-size: 13.5px;
   font-family: inherit;
+  min-height: 36px;
 }
 
 .nc-input:focus,
 .nc-select:focus {
   outline: none;
   border-color: var(--nc-accent);
+  box-shadow: 0 0 0 2px var(--nc-accent-soft);
 }
 
-/* TipTap editor styling */
-.nc-tiptap .ProseMirror {
-  outline: none;
-  min-height: 360px;
-  padding: 8px 0;
+@media (max-width: 767px) {
+  .nc-input,
+  .nc-select {
+    font-size: 16px;
+    min-height: 42px;
+  }
+
+  .nc-btn {
+    min-height: 40px;
+  }
+
+  .nc-icon-btn {
+    width: 42px;
+    height: 42px;
+  }
 }
 
-.nc-tiptap .ProseMirror h1,
-.nc-tiptap .ProseMirror h2,
-.nc-tiptap .ProseMirror h3 {
-  margin-top: 1.2em;
-  margin-bottom: 0.4em;
-}
-
-.nc-tiptap .ProseMirror pre {
-  background: var(--nc-surface-2);
-  border: 1px solid var(--nc-border);
-  border-radius: var(--nc-radius);
-  padding: 10px 12px;
-  font-family: var(--nc-font-mono);
-  font-size: 12.5px;
-  overflow-x: auto;
-}
-
-.nc-tiptap .ProseMirror blockquote {
-  border-left: 3px solid var(--nc-accent);
-  margin: 8px 0;
-  padding-left: 12px;
-  color: var(--nc-text-muted);
-}
-
-.nc-tiptap ul[data-type='taskList'] {
-  list-style: none;
-  padding: 0;
-}
-
-.nc-tiptap ul[data-type='taskList'] li {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.nc-tiptap ul[data-type='taskList'] li > label {
-  margin-top: 2px;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

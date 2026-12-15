@@ -9,7 +9,7 @@ export const pluginDatabase: PluginDefinition = {
     host.registerItemType({
       type: 'database',
       label: 'Database',
-      icon: '🗂️',
+      icon: 'database',
       defaultTitle: 'Untitled Database',
       defaultContent: { schema: DEFAULT_DATABASE_SCHEMA },
       Editor: DatabaseView,

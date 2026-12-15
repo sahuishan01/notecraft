@@ -6,3 +6,13 @@ data/
 *.db-shm
 *.db-wal
 .env
+*.jks
+*.keystore
+*.p12
+keystore.properties
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/build/
+android/*/build/
+*.tsbuildinfo

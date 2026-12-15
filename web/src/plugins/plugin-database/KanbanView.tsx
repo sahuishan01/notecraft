@@ -20,10 +20,11 @@ export function KanbanView({
   const colId = groupByColumn?.id ?? 'status';
 
   return (
-    <div style={{ display: 'flex', gap: '14px', overflowX: 'auto', paddingBottom: '12px' }}>
+    <div className="nc-kanban-board">
       {columns.map(({ group, items }) => (
         <div
           key={group}
+          className="nc-kanban-col"
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
@@ -35,26 +36,16 @@ export function KanbanView({
               properties: { ...rec.properties, [colId]: group === 'Uncategorized' ? '' : group },
             });
           }}
-          style={{
-            minWidth: '260px',
-            width: '260px',
-            background: 'var(--nc-surface)',
-            border: '1px solid var(--nc-border)',
-            borderRadius: 'var(--nc-radius)',
-            padding: '10px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-          }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="nc-mono-label">
+            <span className="nc-section-label">
               {group} ({items.length})
             </span>
             {group !== 'Uncategorized' && !readOnly && (
               <button
+                type="button"
                 className="nc-btn"
-                style={{ padding: '2px 6px', fontSize: '12px' }}
+                style={{ padding: '2px 8px', fontSize: '12px' }}
                 onClick={() => void onCreateRecord(group)}
               >
                 +
@@ -72,7 +63,7 @@ export function KanbanView({
                 border: '1px solid var(--nc-border)',
                 borderRadius: 'var(--nc-radius)',
                 padding: '10px',
-                cursor: 'grab',
+                cursor: readOnly ? 'default' : 'grab',
               }}
             >
               <div style={{ fontWeight: 600, marginBottom: '6px' }}>{rec.title}</div>

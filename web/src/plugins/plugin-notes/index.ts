@@ -8,7 +8,7 @@ export const pluginNotes: PluginDefinition = {
     host.registerItemType({
       type: 'note',
       label: 'Note',
-      icon: '📝',
+      icon: 'note',
       defaultTitle: 'Untitled Note',
       defaultContent: {
         type: 'doc',

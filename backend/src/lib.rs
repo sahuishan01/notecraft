@@ -22,6 +22,8 @@ pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
             "/public/items/{token}",
             get(routes::items::get_public_shared_item),
         )
+        .route("/app/update", get(routes::updates::check_update))
+        .route("/app/update/download", get(routes::updates::download_update))
         .with_state(pool.clone());
 
     let protected_api = Router::new()
@@ -34,6 +36,11 @@ pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
             "/admin/users/{id}",
             axum::routing::patch(routes::admin::update_user)
                 .delete(routes::admin::delete_user),
+        )
+        .route(
+            "/admin/update-config",
+            get(routes::updates::get_admin_update_config)
+                .put(routes::updates::put_admin_update_config),
         )
         .route(
             "/items",

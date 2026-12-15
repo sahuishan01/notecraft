@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CommandRegistration, Item, SearchResult } from '../sdk';
+import { Icon } from './icons';
 import type { PluginHost } from './pluginHost';
 
 interface CommandPaletteProps {
@@ -8,10 +9,15 @@ interface CommandPaletteProps {
   onClose: () => void;
 }
 
+type PaletteEntry =
+  | { kind: 'item'; key: string; label: string; meta?: string; run: () => void }
+  | { kind: 'cmd'; key: string; label: string; meta?: string; run: () => Promise<void> };
+
 export function CommandPalette({ host, activeItem, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState(0);
 
   const scopedHost = host.createScopedHost('core-palette');
   const commands: CommandRegistration[] = host.getCommands().filter((c) => {
@@ -34,13 +40,14 @@ export function CommandPalette({ host, activeItem, onClose }: CommandPaletteProp
         const nested = await Promise.all(providers.map((p) => p.search(q, scopedHost)));
         if (!cancelled) {
           setSearchResults(nested.flat());
+          setSelectedIndex(0);
         }
       } catch {
         if (!cancelled) setSearchResults([]);
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }, 150);
+    }, 140);
 
     return () => {
       cancelled = true;
@@ -48,113 +55,127 @@ export function CommandPalette({ host, activeItem, onClose }: CommandPaletteProp
     };
   }, [query, host]);
 
+  const entries: PaletteEntry[] = [
+    ...searchResults.map((res) => ({
+      kind: 'item' as const,
+      key: `item-${res.id}`,
+      label: res.title,
+      meta: res.subtitle,
+      run: () => {
+        res.onSelect();
+        onClose();
+      },
+    })),
+    ...commands.map((cmd) => ({
+      kind: 'cmd' as const,
+      key: `cmd-${cmd.id}`,
+      label: cmd.label,
+      meta: cmd.shortcut,
+      run: async () => {
+        onClose();
+        await cmd.run({ activeItem, host: scopedHost });
+      },
+    })),
+  ];
+
   return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.6)',
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'flex-start',
-        paddingTop: '12vh',
-        zIndex: 1000,
-      }}
-      onClick={onClose}
-    >
+    <div className="nc-modal-overlay" onClick={onClose}>
       <div
-        style={{
-          width: 'min(600px, 92vw)',
-          background: 'var(--nc-surface)',
-          border: '1px solid var(--nc-border)',
-          borderRadius: '10px',
-          overflow: 'hidden',
-          boxShadow: '0 20px 50px rgba(0,0,0,0.45)',
-        }}
+        className="nc-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Search and commands"
+        style={{ padding: 0, gap: 0, overflow: 'hidden' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ padding: '12px', borderBottom: '1px solid var(--nc-border)' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '12px 14px',
+            borderBottom: '1px solid var(--nc-border)',
+          }}
+        >
+          <Icon name="search" size={16} style={{ color: 'var(--nc-text-muted)' }} />
           <input
             autoFocus
             className="nc-input"
-            style={{ width: '100%', fontSize: '14px', padding: '8px 10px' }}
+            style={{
+              flex: 1,
+              border: 'none',
+              background: 'transparent',
+              padding: '4px',
+              boxShadow: 'none',
+            }}
             placeholder="Search items or run a command..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') onClose();
+              if (e.key === 'Escape') {
+                onClose();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSelectedIndex((i) => Math.min(Math.max(0, entries.length - 1), i + 1));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSelectedIndex((i) => Math.max(0, i - 1));
+              } else if (e.key === 'Enter' && entries[selectedIndex]) {
+                e.preventDefault();
+                void entries[selectedIndex]?.run();
+              }
             }}
           />
+          <button
+            type="button"
+            className="nc-icon-btn"
+            aria-label="Close search"
+            onClick={onClose}
+          >
+            <Icon name="close" size={16} />
+          </button>
         </div>
 
-        <div style={{ maxHeight: '55vh', overflowY: 'auto', padding: '8px' }}>
+        <div style={{ maxHeight: '55dvh', overflowY: 'auto', padding: '8px' }}>
           {loading && (
-            <div className="nc-mono-label" style={{ padding: '8px' }}>
+            <div className="nc-mono-meta" style={{ padding: '8px 10px' }}>
               Searching...
             </div>
           )}
 
-          {searchResults.length > 0 && (
-            <div style={{ marginBottom: '10px' }}>
-              <div className="nc-mono-label" style={{ padding: '4px 8px' }}>
-                Items
-              </div>
-              {searchResults.map((res) => (
+          {entries.length === 0 && !loading ? (
+            <div style={{ padding: '16px 10px', color: 'var(--nc-text-muted)' }}>
+              No matching items or commands.
+            </div>
+          ) : (
+            entries.map((entry, idx) => {
+              const active = idx === selectedIndex;
+              return (
                 <button
-                  key={res.id}
-                  className="nc-btn"
+                  key={entry.key}
+                  type="button"
+                  className="nc-btn nc-btn-ghost"
                   style={{
                     width: '100%',
                     justifyContent: 'space-between',
-                    border: 'none',
-                    background: 'transparent',
-                    textAlign: 'left',
-                    padding: '8px',
+                    padding: '9px 10px',
+                    background: active ? 'var(--nc-accent-soft)' : 'transparent',
+                    color: active ? 'var(--nc-accent)' : 'var(--nc-text)',
                   }}
-                  onClick={() => {
-                    res.onSelect();
-                    onClose();
-                  }}
+                  onMouseEnter={() => setSelectedIndex(idx)}
+                  onClick={() => void entry.run()}
                 >
-                  <span>{res.title}</span>
-                  {res.subtitle && <span className="nc-mono-label">{res.subtitle}</span>}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {entry.label}
+                  </span>
+                  {entry.meta && <span className="nc-mono-meta">{entry.meta}</span>}
                 </button>
-              ))}
-            </div>
+              );
+            })
           )}
-
-          <div>
-            <div className="nc-mono-label" style={{ padding: '4px 8px' }}>
-              Commands ({commands.length})
-            </div>
-            {commands.length === 0 ? (
-              <div style={{ padding: '8px', color: 'var(--nc-text-muted)' }}>
-                No matching commands.
-              </div>
-            ) : (
-              commands.map((cmd) => (
-                <button
-                  key={cmd.id}
-                  className="nc-btn"
-                  style={{
-                    width: '100%',
-                    justifyContent: 'space-between',
-                    border: 'none',
-                    background: 'transparent',
-                    textAlign: 'left',
-                    padding: '8px',
-                  }}
-                  onClick={async () => {
-                    onClose();
-                    await cmd.run({ activeItem, host: scopedHost });
-                  }}
-                >
-                  <span>{cmd.label}</span>
-                  {cmd.shortcut && <span className="nc-mono-label">{cmd.shortcut}</span>}
-                </button>
-              ))
-            )}
-          </div>
         </div>
       </div>
     </div>

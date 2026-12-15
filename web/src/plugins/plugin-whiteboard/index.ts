@@ -8,11 +8,11 @@ export const pluginWhiteboard: PluginDefinition = {
     host.registerItemType({
       type: 'board',
       label: 'Whiteboard',
-      icon: '🎨',
+      icon: 'board',
       defaultTitle: 'Untitled Board',
       defaultContent: {
         elements: [],
-        appState: { viewBackgroundColor: '#0f1115', gridSize: null },
+        appState: { viewBackgroundColor: '#1d211f', gridSize: null },
       },
       Editor: WhiteboardEditor,
     });
@@ -27,7 +27,7 @@ export const pluginWhiteboard: PluginDefinition = {
           title: 'Untitled Board',
           content: {
             elements: [],
-            appState: { viewBackgroundColor: '#0f1115', gridSize: null },
+            appState: { viewBackgroundColor: '#1d211f', gridSize: null },
           },
         });
         h.ui.openItem(created.id);

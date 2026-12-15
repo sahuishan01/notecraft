@@ -60,6 +60,7 @@ export function BacklinksPanel({ activeItem, host }: PanelProps) {
       {backlinks.map((src) => (
         <button
           key={src.id}
+          type="button"
           className="nc-btn"
           style={{
             width: '100%',
@@ -72,7 +73,7 @@ export function BacklinksPanel({ activeItem, host }: PanelProps) {
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {src.title}
           </span>
-          <span className="nc-mono-label">{src.type}</span>
+          <span className="nc-pill">{src.type}</span>
         </button>
       ))}
     </div>

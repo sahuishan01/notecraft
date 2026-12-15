@@ -1,0 +1,452 @@
+use crate::error::AppError;
+use crate::routes::auth::AdminUser;
+use axum::body::Body;
+use axum::extract::{Query, State};
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::StatusCode;
+use axum::response::Response;
+use axum::Json;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, SqlitePool};
+use std::env;
+
+const CACHE_TTL_MS: i64 = 5 * 60 * 1000;
+
+#[derive(Debug, Clone, FromRow)]
+struct UpdateConfigRow {
+    mode: String,
+    github_repo: String,
+    tag_prefix: String,
+    manual_version_name: String,
+    manual_version_code: i64,
+    manual_apk_url: String,
+    manual_sha256: String,
+    manual_notes: String,
+    mandatory: i64,
+    cached_json: String,
+    cached_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppUpdateConfig {
+    pub mode: String,
+    pub github_repo: String,
+    pub tag_prefix: String,
+    pub manual_version_name: String,
+    pub manual_version_code: i64,
+    pub manual_apk_url: String,
+    pub manual_sha256: String,
+    pub manual_notes: String,
+    pub mandatory: bool,
+}
+
+impl From<UpdateConfigRow> for AppUpdateConfig {
+    fn from(r: UpdateConfigRow) -> Self {
+        Self {
+            mode: env::var("UPDATE_MODE").unwrap_or(r.mode),
+            github_repo: env::var("UPDATE_GITHUB_REPO").unwrap_or(r.github_repo),
+            tag_prefix: env::var("UPDATE_TAG_PREFIX").unwrap_or(r.tag_prefix),
+            manual_version_name: r.manual_version_name,
+            manual_version_code: r.manual_version_code,
+            manual_apk_url: r.manual_apk_url,
+            manual_sha256: r.manual_sha256,
+            manual_notes: r.manual_notes,
+            mandatory: r.mandatory != 0,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateConfigInput {
+    pub mode: String,
+    pub github_repo: Option<String>,
+    pub tag_prefix: Option<String>,
+    pub manual_version_name: Option<String>,
+    pub manual_version_code: Option<i64>,
+    pub manual_apk_url: Option<String>,
+    pub manual_sha256: Option<String>,
+    pub manual_notes: Option<String>,
+    pub mandatory: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CheckUpdateQuery {
+    pub version_code: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedGithubRelease {
+    version_name: String,
+    version_code: i64,
+    apk_url: String,
+    sha256: String,
+    release_notes: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppUpdateCheckResponse {
+    pub update_available: bool,
+    pub mode: String,
+    pub latest_version_name: String,
+    pub latest_version_code: i64,
+    pub sha256: String,
+    pub release_notes: String,
+    pub mandatory: bool,
+    pub download_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    body: Option<String>,
+    assets: Vec<GhAsset>,
+}
+
+fn parse_version_code(version_name: &str, body: &str) -> i64 {
+    for line in body.lines() {
+        let lower = line.trim().to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("versioncode:") {
+            if let Ok(code) = rest.trim().parse::<i64>() {
+                return code;
+            }
+        }
+    }
+    let clean = version_name.split('-').next().unwrap_or(version_name);
+    let parts: Vec<i64> = clean
+        .split('.')
+        .filter_map(|p| p.parse::<i64>().ok())
+        .collect();
+    match parts.as_slice() {
+        [maj, min, pat, ..] => maj * 10_000 + min * 100 + pat,
+        [maj, min] => maj * 10_000 + min * 100,
+        [maj] => *maj,
+        _ => 1,
+    }
+}
+
+fn parse_sha256_for_apk(sums_text: &str, apk_name: &str) -> String {
+    for line in sums_text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(file) = parts.next() else { continue };
+        if (file == apk_name || file.ends_with(&format!("/{apk_name}")))
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return hash.to_ascii_lowercase();
+        }
+    }
+    String::new()
+}
+
+async fn load_config_row(pool: &SqlitePool) -> Result<UpdateConfigRow, AppError> {
+    let row: UpdateConfigRow = sqlx::query_as(
+        "SELECT mode, github_repo, tag_prefix, manual_version_name, manual_version_code, manual_apk_url, manual_sha256, manual_notes, mandatory, cached_json, cached_at FROM app_update_config WHERE id = 1",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}
+
+async fn fetch_latest_github_release(
+    repo: &str,
+    tag_prefix: &str,
+) -> Result<Option<CachedGithubRelease>, AppError> {
+    if !repo.contains('/') || repo.contains("..") {
+        return Err(AppError::BadRequest("invalid github_repo format".into()));
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("NoteCraft-Server/0.1")
+        .build()
+        .map_err(|e| AppError::BadRequest(format!("http client init failed: {e}")))?;
+
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("github fetch failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(AppError::BadRequest(format!(
+            "github releases returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let releases: Vec<GhRelease> = resp
+        .json()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("invalid github release json: {e}")))?;
+
+    for rel in releases {
+        if rel.draft || rel.prerelease || !rel.tag_name.starts_with(tag_prefix) {
+            continue;
+        }
+        let Some(apk_asset) = rel
+            .assets
+            .iter()
+            .find(|a| a.name.ends_with(".apk") && a.browser_download_url.starts_with("https://"))
+        else {
+            continue;
+        };
+
+        let mut sha256 = String::new();
+        if let Some(sums_asset) = rel
+            .assets
+            .iter()
+            .find(|a| a.name == "SHA256SUMS.txt" && a.browser_download_url.starts_with("https://"))
+        {
+            if let Ok(sums_resp) = client.get(&sums_asset.browser_download_url).send().await {
+                if let Ok(text) = sums_resp.text().await {
+                    sha256 = parse_sha256_for_apk(&text, &apk_asset.name);
+                }
+            }
+        }
+
+        let version_name = rel
+            .tag_name
+            .strip_prefix(tag_prefix)
+            .unwrap_or(&rel.tag_name)
+            .to_string();
+        let body = rel.body.unwrap_or_default();
+        let version_code = parse_version_code(&version_name, &body);
+
+        return Ok(Some(CachedGithubRelease {
+            version_name,
+            version_code,
+            apk_url: apk_asset.browser_download_url.clone(),
+            sha256,
+            release_notes: body,
+        }));
+    }
+
+    Ok(None)
+}
+
+async fn resolve_github_cached(
+    pool: &SqlitePool,
+    row: &UpdateConfigRow,
+    cfg: &AppUpdateConfig,
+) -> Result<Option<CachedGithubRelease>, AppError> {
+    let now = Utc::now().timestamp_millis();
+    if !row.cached_json.is_empty() && row.cached_at + CACHE_TTL_MS > now {
+        if let Ok(parsed) = serde_json::from_str::<CachedGithubRelease>(&row.cached_json) {
+            return Ok(Some(parsed));
+        }
+    }
+
+    let fetched = fetch_latest_github_release(&cfg.github_repo, &cfg.tag_prefix).await?;
+    if let Some(ref rel) = fetched {
+        let json = serde_json::to_string(rel)?;
+        sqlx::query("UPDATE app_update_config SET cached_json = ?, cached_at = ? WHERE id = 1")
+            .bind(&json)
+            .bind(now)
+            .execute(pool)
+            .await?;
+    }
+    Ok(fetched)
+}
+
+pub async fn check_update(
+    State(pool): State<SqlitePool>,
+    Query(query): Query<CheckUpdateQuery>,
+) -> Result<Json<AppUpdateCheckResponse>, AppError> {
+    let row = load_config_row(&pool).await?;
+    let cfg = AppUpdateConfig::from(row.clone());
+    let client_code = query.version_code.unwrap_or(0);
+
+    match cfg.mode.as_str() {
+        "disabled" => Ok(Json(AppUpdateCheckResponse {
+            update_available: false,
+            mode: cfg.mode,
+            latest_version_name: String::new(),
+            latest_version_code: 0,
+            sha256: String::new(),
+            release_notes: String::new(),
+            mandatory: false,
+            download_path: String::new(),
+        })),
+        "manual" => {
+            let available = !cfg.manual_apk_url.is_empty() && cfg.manual_version_code > client_code;
+            Ok(Json(AppUpdateCheckResponse {
+                update_available: available,
+                mode: cfg.mode,
+                latest_version_name: cfg.manual_version_name,
+                latest_version_code: cfg.manual_version_code,
+                sha256: cfg.manual_sha256,
+                release_notes: cfg.manual_notes,
+                mandatory: cfg.mandatory,
+                download_path: "/api/v1/app/update/download".to_string(),
+            }))
+        }
+        _ => {
+            let latest = resolve_github_cached(&pool, &row, &cfg).await.ok().flatten();
+            if let Some(rel) = latest {
+                let available = rel.version_code > client_code;
+                Ok(Json(AppUpdateCheckResponse {
+                    update_available: available,
+                    mode: cfg.mode,
+                    latest_version_name: rel.version_name,
+                    latest_version_code: rel.version_code,
+                    sha256: rel.sha256,
+                    release_notes: rel.release_notes,
+                    mandatory: cfg.mandatory,
+                    download_path: "/api/v1/app/update/download".to_string(),
+                }))
+            } else {
+                Ok(Json(AppUpdateCheckResponse {
+                    update_available: false,
+                    mode: cfg.mode,
+                    latest_version_name: String::new(),
+                    latest_version_code: 0,
+                    sha256: String::new(),
+                    release_notes: String::new(),
+                    mandatory: false,
+                    download_path: String::new(),
+                }))
+            }
+        }
+    }
+}
+
+pub async fn download_update(State(pool): State<SqlitePool>) -> Result<Response, AppError> {
+    let row = load_config_row(&pool).await?;
+    let cfg = AppUpdateConfig::from(row.clone());
+
+    let apk_url = match cfg.mode.as_str() {
+        "disabled" => return Err(AppError::NotFound),
+        "manual" => cfg.manual_apk_url.clone(),
+        _ => resolve_github_cached(&pool, &row, &cfg)
+            .await?
+            .map(|r| r.apk_url)
+            .ok_or(AppError::NotFound)?,
+    };
+
+    if !apk_url.starts_with("https://") {
+        return Err(AppError::BadRequest(
+            "APK download URL must use https://".into(),
+        ));
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("NoteCraft-Server/0.1")
+        .build()
+        .map_err(|e| AppError::BadRequest(format!("http client init failed: {e}")))?;
+
+    let upstream = client
+        .get(&apk_url)
+        .send()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("upstream download failed: {e}")))?;
+
+    if !upstream.status().is_success() {
+        return Err(AppError::BadRequest(format!(
+            "upstream APK returned HTTP {}",
+            upstream.status()
+        )));
+    }
+
+    let stream = upstream.bytes_stream();
+    let body = Body::from_stream(stream);
+    let mut res = Response::new(body);
+    *res.status_mut() = StatusCode::OK;
+    res.headers_mut().insert(
+        CONTENT_TYPE,
+        "application/vnd.android.package-archive"
+            .parse()
+            .expect("valid header"),
+    );
+    res.headers_mut().insert(
+        CONTENT_DISPOSITION,
+        "attachment; filename=\"notecraft-update.apk\""
+            .parse()
+            .expect("valid header"),
+    );
+    Ok(res)
+}
+
+pub async fn get_admin_update_config(
+    State(pool): State<SqlitePool>,
+    _admin: AdminUser,
+) -> Result<Json<AppUpdateConfig>, AppError> {
+    let row = load_config_row(&pool).await?;
+    Ok(Json(AppUpdateConfig::from(row)))
+}
+
+pub async fn put_admin_update_config(
+    State(pool): State<SqlitePool>,
+    _admin: AdminUser,
+    Json(input): Json<UpdateConfigInput>,
+) -> Result<Json<AppUpdateConfig>, AppError> {
+    if !matches!(
+        input.mode.as_str(),
+        "github_releases" | "manual" | "disabled"
+    ) {
+        return Err(AppError::BadRequest(
+            "mode must be 'github_releases', 'manual', or 'disabled'".into(),
+        ));
+    }
+
+    let existing = load_config_row(&pool).await?;
+    let github_repo = input.github_repo.unwrap_or(existing.github_repo);
+    let tag_prefix = input.tag_prefix.unwrap_or(existing.tag_prefix);
+    let manual_version_name = input
+        .manual_version_name
+        .unwrap_or(existing.manual_version_name);
+    let manual_version_code = input
+        .manual_version_code
+        .unwrap_or(existing.manual_version_code);
+    let manual_apk_url = input.manual_apk_url.unwrap_or(existing.manual_apk_url);
+    let manual_sha256 = input
+        .manual_sha256
+        .unwrap_or(existing.manual_sha256)
+        .trim()
+        .to_ascii_lowercase();
+    let manual_notes = input.manual_notes.unwrap_or(existing.manual_notes);
+    let mandatory = input.mandatory.unwrap_or(existing.mandatory != 0);
+
+    if input.mode == "manual" && !manual_apk_url.is_empty() && !manual_apk_url.starts_with("https://")
+    {
+        return Err(AppError::BadRequest(
+            "manual_apk_url must use https://".into(),
+        ));
+    }
+    if !manual_sha256.is_empty()
+        && (manual_sha256.len() != 64 || !manual_sha256.chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err(AppError::BadRequest(
+            "manual_sha256 must be a 64-character hex SHA-256 digest".into(),
+        ));
+    }
+
+    let now = Utc::now().timestamp_millis();
+    sqlx::query(
+        "UPDATE app_update_config SET mode = ?, github_repo = ?, tag_prefix = ?, manual_version_name = ?, manual_version_code = ?, manual_apk_url = ?, manual_sha256 = ?, manual_notes = ?, mandatory = ?, cached_json = '', cached_at = 0, updated_at = ? WHERE id = 1",
+    )
+    .bind(&input.mode)
+    .bind(&github_repo)
+    .bind(&tag_prefix)
+    .bind(&manual_version_name)
+    .bind(manual_version_code)
+    .bind(&manual_apk_url)
+    .bind(&manual_sha256)
+    .bind(&manual_notes)
+    .bind(if mandatory { 1_i64 } else { 0_i64 })
+    .bind(now)
+    .execute(&pool)
+    .await?;
+
+    let updated = load_config_row(&pool).await?;
+    Ok(Json(AppUpdateConfig::from(updated)))
+}
