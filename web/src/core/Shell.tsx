@@ -332,7 +332,7 @@ function AuthenticatedShell() {
       <aside className={sidebarClasses} aria-label="Workspace navigation">
         <div className="nc-sidebar-header">
           <div className="nc-brand">
-            <Icon name="note" size={17} />
+            <Icon name="brand" size={22} />
             <span>NoteCraft</span>
           </div>
           <button

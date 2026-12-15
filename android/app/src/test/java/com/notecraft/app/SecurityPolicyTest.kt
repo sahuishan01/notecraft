@@ -1,5 +1,6 @@
 package com.notecraft.app
 
+import com.notecraft.app.security.PinVerifyOutcome
 import com.notecraft.app.security.TlsPinVerifier
 import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
@@ -65,7 +66,7 @@ class SecurityPolicyTest {
         val server = MockWebServer()
         server.useHttps(serverCerts.sslSocketFactory(), false)
         server.enqueue(MockResponse().setResponseCode(200).setBody("{\"status\":\"ok\"}"))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"status\":\"ok\"}"))
+        server.enqueue(MockResponse().setResponseCode(525).setBody("Origin SSL Handshake Failed"))
         server.start()
 
         try {
@@ -77,12 +78,19 @@ class SecurityPolicyTest {
                 .build()
 
             assertTrue(TlsPinVerifier.verifyPinnedOrigin(baseUrl, validPin, trustedClient))
-            assertFalse(
-                TlsPinVerifier.verifyPinnedOrigin(
+            assertTrue(
+                TlsPinVerifier.verifyPinnedOriginDetailed(
                     baseUrl,
                     "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
                     trustedClient,
-                ),
+                ) is PinVerifyOutcome.PinMismatch,
+            )
+            assertTrue(
+                TlsPinVerifier.verifyPinnedOriginDetailed(
+                    baseUrl,
+                    validPin,
+                    trustedClient,
+                ) is PinVerifyOutcome.ConnectionError,
             )
         } finally {
             server.shutdown()

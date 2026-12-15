@@ -21,7 +21,8 @@ export type IconName =
   | 'signout'
   | 'panelRight'
   | 'panelLeft'
-  | 'lock';
+  | 'lock'
+  | 'brand';
 
 interface IconProps extends SVGProps<SVGSVGElement> {
   name: IconName | string;
@@ -50,6 +51,7 @@ const KNOWN_ICONS: Set<string> = new Set([
   'panelRight',
   'panelLeft',
   'lock',
+  'brand',
 ]);
 
 export function Icon({ name, size = 16, ...rest }: IconProps) {
@@ -215,6 +217,33 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
         <svg {...common}>
           <rect x="3" y="11" width="18" height="11" rx="2" />
           <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+      );
+    case 'brand':
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 108 108"
+          fill="none"
+          aria-hidden="true"
+          {...rest}
+        >
+          <rect x="8" y="8" width="92" height="92" rx="24" fill="#1D211F" />
+          <path
+            d="M33 37C33 34.79 34.79 33 37 33H61C63.21 33 65 34.79 65 37V73C65 75.21 63.21 77 61 77H37C34.79 77 33 75.21 33 73Z"
+            fill="#4F7462"
+          />
+          <path
+            d="M37 33C37 30.79 38.79 29 41 29H64L74 39V70C74 72.21 72.21 74 70 74H41C38.79 74 37 72.21 37 70Z"
+            fill="#F4F1EA"
+          />
+          <path d="M64 29L74 39H66C64.9 39 64 38.1 64 37Z" fill="#84AC97" />
+          <rect x="42.5" y="43" width="15" height="3" rx="1.5" fill="#1D211F" />
+          <rect x="42.5" y="51" width="26" height="3" rx="1.5" fill="#4F7462" />
+          <rect x="42.5" y="59" width="19" height="3" rx="1.5" fill="#4F7462" />
+          <circle cx="69" cy="69" r="9.5" fill="#1D211F" />
+          <path d="M69 61.5L71.1 66.9L76.5 69L71.1 71.1L69 76.5L66.9 71.1L61.5 69L66.9 66.9Z" fill="#84AC97" />
         </svg>
       );
   }

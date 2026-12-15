@@ -9,6 +9,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +17,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -26,17 +31,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.notecraft.app.R
+import com.notecraft.app.security.PinVerifyOutcome
 import com.notecraft.app.security.TlsPinVerifier
 import com.notecraft.app.security.VaultConfig
 import com.notecraft.app.update.AppUpdater
@@ -52,7 +61,8 @@ fun LockedWebView(
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
 ) {
-    var pinVerified by remember(config) { mutableStateOf<Boolean?>(null) }
+    var retryNonce by remember { mutableIntStateOf(0) }
+    var checkOutcome by remember(config, retryNonce) { mutableStateOf<PinVerifyOutcome?>(null) }
     var blockedNotice by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
@@ -61,13 +71,13 @@ fun LockedWebView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(config) {
-        pinVerified = null
-        val ok = withContext(Dispatchers.IO) {
-            TlsPinVerifier.verifyPinnedOrigin(config.serverUrl, config.spkiPin)
+    LaunchedEffect(config, retryNonce) {
+        checkOutcome = null
+        val outcome = withContext(Dispatchers.IO) {
+            TlsPinVerifier.verifyPinnedOriginDetailed(config.serverUrl, config.spkiPin)
         }
-        pinVerified = ok
-        if (ok) {
+        checkOutcome = outcome
+        if (outcome is PinVerifyOutcome.Verified) {
             val found = withContext(Dispatchers.IO) {
                 AppUpdater.checkForUpdate(config.serverUrl, config.spkiPin)
             }
@@ -84,22 +94,35 @@ fun LockedWebView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF1D211F)),
+            .background(Color(0xFF1D211F))
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF242926))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = config.serverUrl.removePrefix("https://"),
-                color = Color(0xFFA3ABA4),
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_notecraft_logo),
+                    contentDescription = "NoteCraft",
+                    modifier = Modifier.size(22.dp),
+                )
+                Text(
+                    text = config.serverUrl.removePrefix("https://"),
+                    color = Color(0xFFA3ABA4),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onOpenSettings) {
                     Text("Server", color = Color(0xFF84AC97))
@@ -201,7 +224,7 @@ fun LockedWebView(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (pinVerified) {
+            when (val outcome = checkOutcome) {
                 null -> {
                     Text(
                         text = "Verifying pinned TLS certificate...",
@@ -210,7 +233,7 @@ fun LockedWebView(
                     )
                 }
 
-                false -> {
+                is PinVerifyOutcome.PinMismatch -> {
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -224,7 +247,7 @@ fun LockedWebView(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = "The server TLS certificate does not match the pinned SPKI fingerprint (${config.spkiPin}). Connection refused for safety.",
+                            text = "The server TLS certificate does not match the pinned SPKI fingerprint (${config.spkiPin}). ${outcome.reason}",
                             color = Color(0xFFA3ABA4),
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -246,7 +269,40 @@ fun LockedWebView(
                     }
                 }
 
-                true -> {
+                is PinVerifyOutcome.ConnectionError -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "Server Unreachable",
+                            color = Color(0xFFDC8A82),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = outcome.reason,
+                            color = Color(0xFFA3ABA4),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Button(
+                            onClick = { retryNonce += 1 },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF84AC97),
+                                contentColor = Color(0xFF16201B),
+                            ),
+                        ) {
+                            Text("Retry Connection")
+                        }
+                        OutlinedButton(onClick = onOpenSettings) {
+                            Text("Server Settings", color = Color(0xFFE8E6DF))
+                        }
+                    }
+                }
+
+                PinVerifyOutcome.Verified -> {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
@@ -286,7 +342,9 @@ fun LockedWebView(
                                         error: SslError,
                                     ) {
                                         handler.cancel()
-                                        pinVerified = false
+                                        checkOutcome = PinVerifyOutcome.PinMismatch(
+                                            "WebView SSL handshake rejected (code ${error.primaryError}).",
+                                        )
                                     }
                                 }
                                 loadUrl(config.serverUrl)

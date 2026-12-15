@@ -6,14 +6,23 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.IOException
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 data class ServerProbeResult(
     val normalizedUrl: String,
     val spkiPin: String,
     val healthy: Boolean,
 )
+
+sealed class PinVerifyOutcome {
+    data object Verified : PinVerifyOutcome()
+    data class PinMismatch(val reason: String) : PinVerifyOutcome()
+    data class ConnectionError(val reason: String) : PinVerifyOutcome()
+}
 
 object TlsPinVerifier {
 
@@ -76,13 +85,16 @@ object TlsPinVerifier {
         }
     }
 
-    fun verifyPinnedOrigin(
+    fun verifyPinnedOriginDetailed(
         originUrl: String,
         expectedPin: String,
         customClient: OkHttpClient? = null,
-    ): Boolean {
-        val parsed = originUrl.toHttpUrlOrNull() ?: return false
-        if (parsed.scheme != "https") return false
+    ): PinVerifyOutcome {
+        val parsed = originUrl.toHttpUrlOrNull()
+            ?: return PinVerifyOutcome.ConnectionError("Invalid server URL.")
+        if (parsed.scheme != "https") {
+            return PinVerifyOutcome.PinMismatch("Only https:// origins are permitted.")
+        }
 
         val pinner = CertificatePinner.Builder()
             .add(parsed.host, expectedPin)
@@ -107,10 +119,26 @@ object TlsPinVerifier {
 
         return try {
             pinnedClient.newCall(req).execute().use { resp ->
-                resp.isSuccessful
+                if (resp.isSuccessful) {
+                    PinVerifyOutcome.Verified
+                } else {
+                    PinVerifyOutcome.ConnectionError("Server returned HTTP ${resp.code}")
+                }
             }
-        } catch (_: Exception) {
-            false
+        } catch (e: SSLPeerUnverifiedException) {
+            PinVerifyOutcome.PinMismatch(e.message ?: "SPKI pin mismatch")
+        } catch (e: SSLException) {
+            PinVerifyOutcome.PinMismatch(e.message ?: "TLS verification failed")
+        } catch (e: IOException) {
+            PinVerifyOutcome.ConnectionError(e.message ?: "Network connection error")
+        } catch (e: Exception) {
+            PinVerifyOutcome.ConnectionError(e.message ?: "Connection failed")
         }
     }
+
+    fun verifyPinnedOrigin(
+        originUrl: String,
+        expectedPin: String,
+        customClient: OkHttpClient? = null,
+    ): Boolean = verifyPinnedOriginDetailed(originUrl, expectedPin, customClient) is PinVerifyOutcome.Verified
 }
