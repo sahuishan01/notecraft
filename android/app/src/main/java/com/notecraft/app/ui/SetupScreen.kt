@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.drawable.Icon as AndroidIcon
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -134,6 +135,9 @@ fun SetupScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isSettingsMode = initialConfig != null
+    BackHandler(enabled = onCancel != null) {
+        onCancel?.invoke()
+    }
     var urlInput by remember { mutableStateOf(initialConfig?.serverUrl ?: "https://") }
     var requireBiometric by remember { mutableStateOf(initialConfig?.requireBiometric ?: true) }
     var flagSecure by remember { mutableStateOf(initialConfig?.flagSecure ?: true) }
@@ -523,7 +527,7 @@ fun SetupScreen(
         }
         Text(
             text = if (isSettingsMode) {
-                "Configure lock rules, screenshot protection, widgets, Quick Settings tiles, updates, and server TLS pinning. For password & editor theme/font customizations, open Settings inside the workspace."
+                "Configure lock rules, screenshot protection, widgets, Quick Settings tiles, updates, and server TLS pinning."
             } else {
                 "Connect to your self-hosted NoteCraft HTTPS server with hardware-backed SPKI certificate pinning."
             },

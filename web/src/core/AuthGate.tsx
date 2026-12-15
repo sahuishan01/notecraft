@@ -1,7 +1,8 @@
 import { useRef, useState, type FormEvent, type TouchEvent } from 'react';
+import { getAndroidBridge } from './androidBridge';
 import { api, type AuthUser } from './api';
 import { Icon } from './icons';
-import { createSwipeStart, resolveSwipeDirection, type SwipeStart } from './swipe';
+import { DrawerDragTracker } from './swipe';
 import { useTheme } from './theme';
 
 interface AuthGateProps {
@@ -17,7 +18,15 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const swipeStartRef = useRef<SwipeStart | null>(null);
+  const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
+  const rightDrawerRef = useRef<HTMLElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+
+  if (!dragTrackerRef.current) {
+    dragTrackerRef.current = new DrawerDragTracker();
+  }
+
+  const androidBridge = getAndroidBridge();
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -41,36 +50,41 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
     }
   };
 
+  const swipeConfig = {
+    disabled: false,
+    isMobile: window.innerWidth < 1024,
+    leftOpen: false,
+    rightOpen: drawerOpen,
+    allowLeft: false,
+    allowRight: true,
+    rightRef: rightDrawerRef,
+    backdropRef,
+    onRightChange: setDrawerOpen,
+    onDesktopSwipe: () => setDrawerOpen((open) => !open),
+  };
+
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length !== 1) {
-      swipeStartRef.current = null;
-      return;
-    }
-    const touch = e.touches[0];
-    if (!touch) return;
-    swipeStartRef.current = createSwipeStart(
-      touch.clientX,
-      touch.clientY,
-      window.innerWidth,
-      e.target,
-    );
+    dragTrackerRef.current?.handleTouchStart(e, swipeConfig);
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    dragTrackerRef.current?.handleTouchMove(e, swipeConfig);
   };
 
   const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
-    const start = swipeStartRef.current;
-    swipeStartRef.current = null;
-    if (!start || e.changedTouches.length === 0) return;
-    const touch = e.changedTouches[0];
-    if (!touch) return;
-    const dir = resolveSwipeDirection(start, touch.clientX, touch.clientY);
-    if (!dir) return;
-    setDrawerOpen((open) => (dir === 'left' || dir === 'right' ? !open : open));
+    dragTrackerRef.current?.handleTouchEnd(e, swipeConfig);
+  };
+
+  const handleTouchCancel = () => {
+    dragTrackerRef.current?.handleTouchCancel(swipeConfig);
   };
 
   return (
     <div
       onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
       style={{
         minHeight: '100dvh',
         display: 'flex',
@@ -82,10 +96,14 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
         position: 'relative',
       }}
     >
-      {drawerOpen && (
-        <div className="nc-drawer-backdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
-      )}
+      <div
+        ref={backdropRef}
+        className={`nc-drawer-backdrop ${drawerOpen ? 'nc-drawer-backdrop--open' : ''}`}
+        aria-hidden="true"
+        onClick={() => setDrawerOpen(false)}
+      />
       <aside
+        ref={rightDrawerRef}
         className={`nc-right-drawer ${drawerOpen ? 'nc-right-drawer--open' : ''}`}
         aria-label="Workspace settings"
         aria-hidden={!drawerOpen}
@@ -97,7 +115,7 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
                 right: 0,
                 bottom: 0,
                 transform: drawerOpen ? 'translateX(0)' : 'translateX(100%)',
-                transition: 'transform 200ms ease',
+                transition: 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
               }
             : undefined
         }
@@ -114,18 +132,23 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
             <Icon name="close" size={16} />
           </button>
         </div>
-        <button
-          type="button"
-          className="nc-btn"
-          style={{ justifyContent: 'flex-start' }}
-          tabIndex={drawerOpen ? 0 : -1}
-          onClick={toggleTheme}
-        >
-          <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
-          <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
-        </button>
+        {androidBridge && (
+          <button
+            type="button"
+            className="nc-btn nc-btn-primary"
+            style={{ justifyContent: 'flex-start' }}
+            tabIndex={drawerOpen ? 0 : -1}
+            onClick={() => {
+              setDrawerOpen(false);
+              androidBridge.openAppSettings();
+            }}
+          >
+            <Icon name="settings" size={15} />
+            <span>App Lock & Server Settings</span>
+          </button>
+        )}
         <div style={{ color: 'var(--nc-text-muted)', fontSize: '12.5px', lineHeight: 1.5 }}>
-          Sign in to access Notes, Whiteboard, Database, Search, Backlinks, Plugins, and Admin settings. On Android, tap <strong>Server</strong> at the top to configure TLS pin, Biometric lock, and Screenshot protection.
+          Sign in to open Notes, Whiteboard, Database, Search, Plugins, and Admin settings.
         </div>
       </aside>
 
@@ -243,6 +266,18 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
               ? 'Create account'
               : 'Sign in'}
         </button>
+
+        {androidBridge && (
+          <button
+            type="button"
+            className="nc-btn"
+            style={{ width: '100%' }}
+            onClick={() => androidBridge.openAppSettings()}
+          >
+            <Icon name="settings" size={14} />
+            <span>App Lock & Server Settings</span>
+          </button>
+        )}
       </form>
     </div>
   );

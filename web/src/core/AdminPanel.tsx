@@ -2,21 +2,23 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, formatBytes, type AppUpdateConfig, type AuthUser, type UserSummary } from './api';
 import { Icon } from './icons';
 
-interface AdminPanelProps {
+interface AdminSettingsContentProps {
   currentUser: AuthUser;
-  onClose: () => void;
   onNotify: (msg: string, level?: 'info' | 'success' | 'error') => void;
   onQuotaChanged: () => void;
 }
 
+interface AdminPanelProps extends AdminSettingsContentProps {
+  onClose: () => void;
+}
+
 const MB = 1024 * 1024;
 
-export function AdminPanel({
+export function AdminSettingsContent({
   currentUser,
-  onClose,
   onNotify,
   onQuotaChanged,
-}: AdminPanelProps) {
+}: AdminSettingsContentProps) {
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [username, setUsername] = useState('');
@@ -143,34 +145,15 @@ export function AdminPanel({
   };
 
   return (
-    <div className="nc-modal-overlay" onClick={onClose}>
-      <div
-        className="nc-modal nc-modal--wide"
-        role="dialog"
-        aria-modal="true"
-        aria-label="User management and space quotas"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>
-              Users & storage quotas
-            </h2>
-            <div style={{ fontSize: '13px', color: 'var(--nc-text-muted)', marginTop: '2px' }}>
-              Create accounts, assign roles, and control per-user space allocation.
-            </div>
-          </div>
-          <button
-            type="button"
-            className="nc-icon-btn"
-            aria-label="Close admin panel"
-            onClick={onClose}
-          >
-            <Icon name="close" size={18} />
-          </button>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      <div>
+        <div className="nc-section-label">Users & storage quotas</div>
+        <div style={{ fontSize: '12.5px', color: 'var(--nc-text-muted)', marginTop: '2px' }}>
+          Create accounts, assign roles, and control per-user space allocation.
         </div>
+      </div>
 
-        <form
+      <form
           onSubmit={handleCreateUser}
           style={{
             display: 'grid',
@@ -581,6 +564,32 @@ export function AdminPanel({
             </div>
           </form>
         )}
+    </div>
+  );
+}
+
+export function AdminPanel({ onClose, ...rest }: AdminPanelProps) {
+  return (
+    <div className="nc-modal-overlay" onClick={onClose}>
+      <div
+        className="nc-modal nc-modal--wide"
+        role="dialog"
+        aria-modal="true"
+        aria-label="User management and space quotas"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>Admin</h2>
+          <button
+            type="button"
+            className="nc-icon-btn"
+            aria-label="Close admin panel"
+            onClick={onClose}
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        <AdminSettingsContent {...rest} />
       </div>
     </div>
   );

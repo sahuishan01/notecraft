@@ -237,7 +237,11 @@ describe('Shell & AuthGate responsive UI', () => {
     await screen.findByText('Select or create an item');
 
     fireEvent.click(screen.getByRole('button', { name: 'Workspace settings' }));
-    await screen.findByText('Settings & Customizations');
+    await screen.findByRole('heading', { name: 'Settings' });
+
+    expect(screen.getByRole('tab', { name: /General/i })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Plugins/i })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: /Admin/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Serif (Editorial)' }));
     expect(document.documentElement.style.getPropertyValue('--nc-editor-font-family')).toBe(
@@ -261,5 +265,77 @@ describe('Shell & AuthGate responsive UI', () => {
         expect.objectContaining({ method: 'POST' }),
       ),
     );
+  });
+
+  it('tracks interactive drag transform during touchmove and integrates Admin + Android inside Settings', async () => {
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 390 });
+    const openAppSettings = vi.fn();
+    window.NoteCraftAndroid = {
+      openAppSettings,
+      lockApp: vi.fn(),
+      reloadPage: vi.fn(),
+      canLock: () => true,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 2048,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/admin/users') {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    try {
+      const { container } = render(<Shell />);
+      await screen.findByText('Select or create an item');
+
+      // Only one Settings button should exist in the workspace chrome
+      expect(screen.getAllByRole('button', { name: /settings/i }).length).toBe(1);
+
+      const app = container.querySelector('.nc-app') as HTMLElement;
+      const leftAside = container.querySelector('.nc-sidebar') as HTMLElement;
+
+      // Live touchmove tracks translateX interactively before touchend
+      fireEvent.touchStart(app, { touches: [{ clientX: 20, clientY: 200 }] });
+      fireEvent.touchMove(app, { touches: [{ clientX: 40, clientY: 202 }] });
+      fireEvent.touchMove(app, { touches: [{ clientX: 190, clientY: 204 }] });
+      expect(leftAside.classList.contains('nc-drawer--dragging')).toBe(true);
+      expect(leftAside.style.transform).toContain('translateX(');
+
+      fireEvent.touchEnd(app, { changedTouches: [{ clientX: 190, clientY: 204 }] });
+      expect(leftAside.classList.contains('nc-drawer--dragging')).toBe(false);
+      expect(leftAside.style.transform).toBe('');
+      expect(leftAside.classList.contains('nc-sidebar--open')).toBe(true);
+
+      // Single Settings modal contains General + Android bridge, Plugins, and Admin tabs
+      fireEvent.click(screen.getByRole('button', { name: 'Workspace settings' }));
+      await screen.findByRole('heading', { name: 'Settings' });
+
+      fireEvent.click(screen.getByRole('tab', { name: /Admin/i }));
+      await screen.findByText('Users & storage quotas');
+
+      fireEvent.click(screen.getByRole('tab', { name: /General/i }));
+      fireEvent.click(screen.getByRole('button', { name: 'App Lock, Widgets & Server' }));
+      expect(openAppSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      delete window.NoteCraftAndroid;
+    }
   });
 });

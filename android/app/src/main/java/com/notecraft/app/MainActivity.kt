@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -117,9 +119,9 @@ class MainActivity : FragmentActivity() {
             ) {
                 val activeConfig = config
                 when {
-                    activeConfig == null || (editingSettings && (unlocked || !activeConfig.requireBiometric)) -> {
+                    activeConfig == null -> {
                         SetupScreen(
-                            initialConfig = activeConfig,
+                            initialConfig = null,
                             tamperWarning = tamperWarning,
                             onSave = { next ->
                                 vault.saveConfig(next)
@@ -128,15 +130,11 @@ class MainActivity : FragmentActivity() {
                                 editingSettings = false
                                 markUnlockedSession(next)
                             },
-                            onCancel = if (activeConfig != null) {
-                                { editingSettings = false }
-                            } else {
-                                null
-                            },
+                            onCancel = null,
                         )
                     }
 
-                    !unlocked -> {
+                    activeConfig.requireBiometric && !unlocked -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -175,15 +173,34 @@ class MainActivity : FragmentActivity() {
                     }
 
                     else -> {
-                        LockedWebView(
-                            config = activeConfig,
-                            pendingAction = pendingShortcutAction,
-                            onActionConsumed = { pendingShortcutAction = null },
-                            onOpenSettings = { editingSettings = true },
-                            onLockApp = {
-                                lockNowAndPrompt()
-                            },
-                        )
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            key(activeConfig.serverUrl, activeConfig.spkiPin) {
+                                LockedWebView(
+                                    config = activeConfig,
+                                    pendingAction = pendingShortcutAction,
+                                    allowBackHandler = !editingSettings,
+                                    onActionConsumed = { pendingShortcutAction = null },
+                                    onOpenSettings = { editingSettings = true },
+                                    onLockApp = {
+                                        lockNowAndPrompt()
+                                    },
+                                )
+                            }
+                            if (editingSettings) {
+                                SetupScreen(
+                                    initialConfig = activeConfig,
+                                    tamperWarning = tamperWarning,
+                                    onSave = { next ->
+                                        vault.saveConfig(next)
+                                        config = next
+                                        SecurityGuard.applyScreenProtection(this@MainActivity, next.flagSecure)
+                                        editingSettings = false
+                                        markUnlockedSession(next)
+                                    },
+                                    onCancel = { editingSettings = false },
+                                )
+                            }
+                        }
                     }
                 }
             }

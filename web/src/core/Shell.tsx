@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import type { Item, UpdateItemInput } from '../sdk';
-import { AdminPanel } from './AdminPanel';
 import { api, formatBytes, type AuthUser } from './api';
 import { AuthGate } from './AuthGate';
 import { CommandPalette } from './CommandPalette';
 import { Icon } from './icons';
 import { PluginHost, type NotificationToast } from './pluginHost';
-import { PluginSettings } from './PluginSettings';
 import { PublicShareView } from './PublicShareView';
-import { SettingsPanel } from './SettingsPanel';
+import { SettingsPanel, type SettingsTab } from './SettingsPanel';
 import { ShareDialog } from './ShareDialog';
-import { createSwipeStart, resolveSwipeDirection, type SwipeStart } from './swipe';
+import { DrawerDragTracker } from './swipe';
 import { useTheme, useWorkspacePreferences } from './theme';
 import { builtInPlugins } from '../plugins/registry';
 
@@ -41,9 +39,7 @@ function AuthenticatedShell() {
   const [items, setItems] = useState<Item[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState(false);
@@ -51,7 +47,14 @@ function AuthenticatedShell() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
   const [loading, setLoading] = useState(true);
-  const swipeStartRef = useRef<SwipeStart | null>(null);
+  const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
+  const leftDrawerRef = useRef<HTMLElement | null>(null);
+  const rightDrawerRef = useRef<HTMLElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+
+  if (!dragTrackerRef.current) {
+    dragTrackerRef.current = new DrawerDragTracker();
+  }
 
   const notify = useCallback((message: string, level: 'info' | 'success' | 'error' = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -199,7 +202,6 @@ function AuthenticatedShell() {
   const activeItem = items.find((i) => i.id === activeId) ?? null;
   const activeTypeReg = activeItem ? host.getItemType(activeItem.type) : undefined;
   const isReadOnly = activeItem?.access_role === 'view';
-  const enabledCount = host.getPluginList().filter((p) => p.enabled).length;
 
   const handleCreateItem = async (type: string) => {
     const reg = host.getItemType(type);
@@ -344,88 +346,64 @@ function AuthenticatedShell() {
     .filter(Boolean)
     .join(' ');
 
+  const swipeConfig = {
+    disabled: settingsTab !== null || shareOpen || paletteOpen,
+    isMobile: window.innerWidth < 1024,
+    leftOpen: leftDrawerOpen,
+    rightOpen: rightDrawerOpen,
+    allowLeft: true,
+    allowRight: true,
+    leftRef: leftDrawerRef,
+    rightRef: rightDrawerRef,
+    backdropRef,
+    onLeftChange: setLeftDrawerOpen,
+    onRightChange: setRightDrawerOpen,
+    onDesktopSwipe: (dir: 'left' | 'right') => setDesktopSidebarHidden(dir === 'left'),
+  };
+
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (
-      e.touches.length !== 1 ||
-      settingsOpen ||
-      workspaceSettingsOpen ||
-      adminOpen ||
-      shareOpen ||
-      paletteOpen
-    ) {
-      swipeStartRef.current = null;
-      return;
-    }
-    const touch = e.touches[0];
-    if (!touch) return;
-    swipeStartRef.current = createSwipeStart(
-      touch.clientX,
-      touch.clientY,
-      window.innerWidth,
-      e.target,
-    );
+    dragTrackerRef.current?.handleTouchStart(e, swipeConfig);
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    dragTrackerRef.current?.handleTouchMove(e, swipeConfig);
   };
 
   const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
-    const start = swipeStartRef.current;
-    swipeStartRef.current = null;
-    if (!start || e.changedTouches.length === 0) return;
-    const touch = e.changedTouches[0];
-    if (!touch) return;
+    dragTrackerRef.current?.handleTouchEnd(e, swipeConfig);
+  };
 
-    const dir = resolveSwipeDirection(start, touch.clientX, touch.clientY);
-    if (!dir) return;
-
-    if (window.innerWidth < 1024) {
-      if (dir === 'right') {
-        if (rightDrawerOpen) {
-          setRightDrawerOpen(false);
-        } else {
-          setLeftDrawerOpen(true);
-        }
-      } else if (leftDrawerOpen) {
-        setLeftDrawerOpen(false);
-      } else {
-        setRightDrawerOpen(true);
-      }
-    } else {
-      setDesktopSidebarHidden(dir === 'left');
-    }
+  const handleTouchCancel = () => {
+    dragTrackerRef.current?.handleTouchCancel(swipeConfig);
   };
 
   return (
     <div
       className="nc-app"
       onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
     >
-      {(leftDrawerOpen || rightDrawerOpen) && (
-        <div
-          className="nc-drawer-backdrop"
-          aria-hidden="true"
-          onClick={() => {
-            setLeftDrawerOpen(false);
-            setRightDrawerOpen(false);
-          }}
-        />
-      )}
+      <div
+        ref={backdropRef}
+        className={`nc-drawer-backdrop ${
+          leftDrawerOpen || rightDrawerOpen ? 'nc-drawer-backdrop--open' : ''
+        }`}
+        aria-hidden="true"
+        onClick={() => {
+          setLeftDrawerOpen(false);
+          setRightDrawerOpen(false);
+        }}
+      />
 
       {/* Left Navigation Sidebar / Mobile Drawer */}
-      <aside className={sidebarClasses} aria-label="Workspace navigation">
+      <aside ref={leftDrawerRef} className={sidebarClasses} aria-label="Workspace navigation">
         <div className="nc-sidebar-header">
           <div className="nc-brand">
             <Icon name="brand" size={22} />
             <span>NoteCraft</span>
           </div>
-          <button
-            type="button"
-            className="nc-btn"
-            style={{ padding: '4px 8px', fontSize: '12px' }}
-            onClick={() => setPaletteOpen(true)}
-          >
-            <Icon name="search" size={13} />
-            <span className="nc-mono-meta">Ctrl+K</span>
-          </button>
         </div>
 
         <div className="nc-sidebar-section">
@@ -515,47 +493,6 @@ function AuthenticatedShell() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="nc-btn"
-              style={{ flex: 1 }}
-              onClick={() => {
-                setWorkspaceSettingsOpen(true);
-                setLeftDrawerOpen(false);
-              }}
-            >
-              <Icon name="settings" size={14} />
-              <span>Settings</span>
-            </button>
-            <button
-              type="button"
-              className="nc-btn"
-              style={{ flex: 1 }}
-              onClick={() => {
-                setSettingsOpen(true);
-                setLeftDrawerOpen(false);
-              }}
-            >
-              <Icon name="plugins" size={14} />
-              <span>Plugins ({enabledCount})</span>
-            </button>
-            {user.role === 'admin' && (
-              <button
-                type="button"
-                className="nc-btn nc-btn-primary"
-                style={{ flex: 1 }}
-                onClick={() => {
-                  setAdminOpen(true);
-                  setLeftDrawerOpen(false);
-                }}
-              >
-                <Icon name="admin" size={14} />
-                <span>Admin</span>
-              </button>
-            )}
-          </div>
-
           <div
             style={{
               display: 'flex',
@@ -565,7 +502,8 @@ function AuthenticatedShell() {
             }}
           >
             <span className="nc-mono-meta">
-              {user.username} ({user.role})
+              {user.username}
+              {user.role === 'admin' ? ' · admin' : ''}
             </span>
             <button
               type="button"
@@ -602,13 +540,13 @@ function AuthenticatedShell() {
             {activeItem ? (
               <>
                 <span className="nc-topbar-title">{activeItem.title || 'Untitled'}</span>
-                <span className="nc-pill">
-                  {(activeItem.access_role ?? 'owner') === 'owner'
-                    ? 'Owner'
-                    : `${activeItem.owner_username ?? 'Shared'} · ${
-                        activeItem.access_role === 'edit' ? 'Edit' : 'View'
-                      }`}
-                </span>
+                {(activeItem.access_role ?? 'owner') !== 'owner' && (
+                  <span className="nc-pill">
+                    {`${activeItem.owner_username ?? 'Shared'} · ${
+                      activeItem.access_role === 'edit' ? 'Edit' : 'View'
+                    }`}
+                  </span>
+                )}
               </>
             ) : (
               <span className="nc-topbar-title">Workspace</span>
@@ -628,12 +566,11 @@ function AuthenticatedShell() {
             {activeItem && (activeItem.access_role ?? 'owner') === 'owner' && (
               <button
                 type="button"
-                className="nc-btn"
-                style={{ padding: '6px 10px' }}
+                className="nc-icon-btn"
+                aria-label="Share item"
                 onClick={() => setShareOpen(true)}
               >
-                <Icon name="share" size={14} />
-                <span>Share</span>
+                <Icon name="share" size={17} />
               </button>
             )}
 
@@ -641,27 +578,9 @@ function AuthenticatedShell() {
               type="button"
               className="nc-icon-btn"
               aria-label="Workspace settings"
-              onClick={() => setWorkspaceSettingsOpen(true)}
+              onClick={() => setSettingsTab('general')}
             >
               <Icon name="settings" size={17} />
-            </button>
-
-            <button
-              type="button"
-              className="nc-icon-btn"
-              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-              onClick={toggleTheme}
-            >
-              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
-            </button>
-
-            <button
-              type="button"
-              className="nc-icon-btn"
-              aria-label="Toggle context panels"
-              onClick={() => setRightDrawerOpen((v) => !v)}
-            >
-              <Icon name="panelRight" size={17} />
             </button>
           </div>
         </header>
@@ -710,7 +629,7 @@ function AuthenticatedShell() {
                 type="button"
                 className="nc-btn nc-btn-primary"
                 style={{ marginBottom: '14px' }}
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => setSettingsTab('plugins')}
               >
                 Open plugin manager
               </button>
@@ -730,95 +649,26 @@ function AuthenticatedShell() {
         </main>
       </div>
 
-      {/* Right Context & Settings Drawer */}
+      {/* Right Context Drawer */}
       <aside
+        ref={rightDrawerRef}
         className={`nc-right-drawer ${rightDrawerOpen ? 'nc-right-drawer--open' : ''}`}
         aria-label="Context panels"
       >
-        {rightPanels.map((panel) => (
-          <div key={panel.id}>
-            <div className="nc-section-label" style={{ marginBottom: '8px' }}>
-              {panel.title}
+        {rightPanels.length > 0 ? (
+          rightPanels.map((panel) => (
+            <div key={panel.id}>
+              <div className="nc-section-label" style={{ marginBottom: '8px' }}>
+                {panel.title}
+              </div>
+              <panel.Component activeItem={activeItem} host={scopedHost} />
             </div>
-            <panel.Component activeItem={activeItem} host={scopedHost} />
+          ))
+        ) : (
+          <div style={{ color: 'var(--nc-text-muted)', fontSize: '13px' }}>
+            No active context panels.
           </div>
-        ))}
-
-        <div style={{ marginTop: 'auto', borderTop: '1px solid var(--nc-border)', paddingTop: '12px' }}>
-          <div className="nc-section-label" style={{ marginBottom: '8px' }}>
-            Settings
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <button
-              type="button"
-              className="nc-btn nc-btn-primary"
-              style={{ justifyContent: 'flex-start' }}
-              onClick={() => {
-                setWorkspaceSettingsOpen(true);
-                setRightDrawerOpen(false);
-              }}
-            >
-              <Icon name="settings" size={14} />
-              <span>Settings & Password Reset</span>
-            </button>
-            <button
-              type="button"
-              className="nc-btn"
-              style={{ justifyContent: 'flex-start' }}
-              onClick={toggleTheme}
-            >
-              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} />
-              <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
-            </button>
-            <button
-              type="button"
-              className="nc-btn"
-              style={{ justifyContent: 'flex-start' }}
-              onClick={() => {
-                setSettingsOpen(true);
-                setRightDrawerOpen(false);
-              }}
-            >
-              <Icon name="plugins" size={14} />
-              <span>Plugins ({enabledCount})</span>
-            </button>
-            {user.role === 'admin' && (
-              <button
-                type="button"
-                className="nc-btn nc-btn-primary"
-                style={{ justifyContent: 'flex-start' }}
-                onClick={() => {
-                  setAdminOpen(true);
-                  setRightDrawerOpen(false);
-                }}
-              >
-                <Icon name="admin" size={14} />
-                <span>Admin Panel</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="nc-btn"
-              style={{ justifyContent: 'flex-start' }}
-              onClick={() => {
-                setPaletteOpen(true);
-                setRightDrawerOpen(false);
-              }}
-            >
-              <Icon name="search" size={14} />
-              <span>Search & Commands</span>
-            </button>
-            <button
-              type="button"
-              className="nc-btn nc-btn-ghost"
-              style={{ justifyContent: 'flex-start' }}
-              onClick={() => void handleLogout()}
-            >
-              <Icon name="signout" size={14} />
-              <span>Sign out ({user.username})</span>
-            </button>
-          </div>
-        </div>
+        )}
       </aside>
 
       {paletteOpen && (
@@ -829,28 +679,19 @@ function AuthenticatedShell() {
         />
       )}
 
-      {settingsOpen && <PluginSettings host={host} onClose={() => setSettingsOpen(false)} />}
-
-      {workspaceSettingsOpen && (
+      {settingsTab && (
         <SettingsPanel
           user={user}
+          host={host}
+          initialTab={settingsTab}
           theme={theme}
           onToggleTheme={toggleTheme}
           prefs={prefs}
           onUpdatePrefs={updatePrefs}
-          onOpenPlugins={() => setSettingsOpen(true)}
-          onOpenAdmin={user.role === 'admin' ? () => setAdminOpen(true) : undefined}
-          onNotify={notify}
-          onClose={() => setWorkspaceSettingsOpen(false)}
-        />
-      )}
-
-      {adminOpen && user.role === 'admin' && (
-        <AdminPanel
-          currentUser={user}
-          onClose={() => setAdminOpen(false)}
           onNotify={notify}
           onQuotaChanged={() => void refreshUserQuota()}
+          onLogout={() => void handleLogout()}
+          onClose={() => setSettingsTab(null)}
         />
       )}
 

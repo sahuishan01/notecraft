@@ -6,6 +6,7 @@ import android.net.http.SslError
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +57,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +89,7 @@ import kotlin.math.abs
 fun LockedWebView(
     config: VaultConfig,
     pendingAction: String? = null,
+    allowBackHandler: Boolean = true,
     onActionConsumed: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
@@ -105,6 +109,9 @@ fun LockedWebView(
     var updatePhase by remember { mutableStateOf("ready") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val latestOnOpenSettings by rememberUpdatedState(onOpenSettings)
+    val latestOnLockApp by rememberUpdatedState(onLockApp)
+    val latestRequireBiometric by rememberUpdatedState(config.requireBiometric)
 
     LaunchedEffect(config, retryNonce) {
         checkOutcome = null
@@ -137,7 +144,7 @@ fun LockedWebView(
         }
     }
 
-    BackHandler(enabled = webViewRef?.canGoBack() == true) {
+    BackHandler(enabled = allowBackHandler && webViewRef?.canGoBack() == true) {
         webViewRef?.goBack()
     }
 
@@ -170,58 +177,64 @@ fun LockedWebView(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF242926))
-                .then(swipeToSettingsModifier)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        val showNativeToolbar = checkOutcome !is PinVerifyOutcome.Verified || !initialPageLoaded || webLoadError != null
+        if (showNativeToolbar) {
             Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF242926))
+                    .then(swipeToSettingsModifier)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Image(
-                    painter = painterResource(R.drawable.ic_notecraft_logo),
-                    contentDescription = "NoteCraft",
-                    modifier = Modifier.size(22.dp),
-                )
-                Text(
-                    text = config.serverUrl.removePrefix("https://"),
-                    color = Color(0xFFA3ABA4),
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                TextButton(onClick = {
-                    webLoadError = null
-                    val wv = webViewRef
-                    if (wv != null && checkOutcome is PinVerifyOutcome.Verified) {
-                        initialPageLoaded = false
-                        pageProgress = 10
-                        wv.loadUrl(config.serverUrl)
-                    } else {
-                        retryNonce += 1
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_notecraft_logo),
+                        contentDescription = "NoteCraft",
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = config.serverUrl.removePrefix("https://"),
+                        color = Color(0xFFA3ABA4),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = {
+                        webLoadError = null
+                        val wv = webViewRef
+                        if (wv != null && checkOutcome is PinVerifyOutcome.Verified) {
+                            initialPageLoaded = false
+                            pageProgress = 10
+                            wv.loadUrl(config.serverUrl)
+                        } else {
+                            retryNonce += 1
+                        }
+                    }) {
+                        Text("Retry", color = Color(0xFFA3ABA4))
                     }
-                }) {
-                    Text("Reload", color = Color(0xFFA3ABA4))
-                }
-                TextButton(onClick = onOpenSettings) {
-                    Text("Settings", color = Color(0xFF84AC97))
-                }
-                if (config.requireBiometric) {
-                    TextButton(onClick = onLockApp) {
-                        Text("Lock", color = Color(0xFFE8E6DF))
+                    TextButton(onClick = onOpenSettings) {
+                        Text("App Settings", color = Color(0xFF84AC97))
                     }
                 }
             }
+        } else {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF242926))
+                    .then(swipeToSettingsModifier)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+            )
         }
 
         if (checkOutcome is PinVerifyOutcome.Verified && pageProgress in 1..99) {
@@ -362,6 +375,23 @@ fun LockedWebView(
 
                                 CookieManager.getInstance().setAcceptCookie(true)
                                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+
+                                addJavascriptInterface(
+                                    NoteCraftAndroidBridge(
+                                        webView = this,
+                                        expectedOrigin = config.serverUrl,
+                                        canLockProvider = { latestRequireBiometric },
+                                        onOpenSettings = { latestOnOpenSettings() },
+                                        onLockApp = { latestOnLockApp() },
+                                        onReloadPage = {
+                                            webLoadError = null
+                                            initialPageLoaded = false
+                                            pageProgress = 10
+                                            loadUrl(config.serverUrl)
+                                        },
+                                    ),
+                                    "NoteCraftAndroid",
+                                )
 
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -710,6 +740,37 @@ fun LockedWebView(
             }
         }
     }
+}
+
+@Suppress("unused")
+private class NoteCraftAndroidBridge(
+    private val webView: WebView,
+    private val expectedOrigin: String,
+    private val canLockProvider: () -> Boolean,
+    private val onOpenSettings: () -> Unit,
+    private val onLockApp: () -> Unit,
+    private val onReloadPage: () -> Unit,
+) {
+    private inline fun runOnTrustedUiThread(crossinline action: () -> Unit) {
+        webView.post {
+            val current = webView.url
+            if (current == null || TlsPinVerifier.isSameOriginUrl(current, expectedOrigin)) {
+                action()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun openAppSettings() = runOnTrustedUiThread { onOpenSettings() }
+
+    @JavascriptInterface
+    fun lockApp() = runOnTrustedUiThread { onLockApp() }
+
+    @JavascriptInterface
+    fun reloadPage() = runOnTrustedUiThread { onReloadPage() }
+
+    @JavascriptInterface
+    fun canLock(): Boolean = canLockProvider()
 }
 
 private fun formatMb(bytes: Long): String =
