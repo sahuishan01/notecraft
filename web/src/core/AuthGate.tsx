@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent, type TouchEvent } from 'react';
 import { api, type AuthUser } from './api';
 import { Icon } from './icons';
+import { createSwipeStart, resolveSwipeDirection, type SwipeStart } from './swipe';
 import { useTheme } from './theme';
 
 interface AuthGateProps {
@@ -15,6 +16,8 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const swipeStartRef = useRef<SwipeStart | null>(null);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -38,8 +41,36 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
     }
   };
 
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    if (!touch) return;
+    swipeStartRef.current = createSwipeStart(
+      touch.clientX,
+      touch.clientY,
+      window.innerWidth,
+      e.target,
+    );
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || e.changedTouches.length === 0) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const dir = resolveSwipeDirection(start, touch.clientX, touch.clientY);
+    if (!dir) return;
+    setDrawerOpen((open) => (dir === 'left' || dir === 'right' ? !open : open));
+  };
+
   return (
     <div
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
       style={{
         minHeight: '100dvh',
         display: 'flex',
@@ -51,6 +82,53 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
         position: 'relative',
       }}
     >
+      {drawerOpen && (
+        <div className="nc-drawer-backdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
+      )}
+      <aside
+        className={`nc-right-drawer ${drawerOpen ? 'nc-right-drawer--open' : ''}`}
+        aria-label="Workspace settings"
+        aria-hidden={!drawerOpen}
+        style={
+          window.innerWidth >= 1024
+            ? {
+                position: 'fixed',
+                top: 0,
+                right: 0,
+                bottom: 0,
+                transform: drawerOpen ? 'translateX(0)' : 'translateX(100%)',
+                transition: 'transform 200ms ease',
+              }
+            : undefined
+        }
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span className="nc-section-label">Settings</span>
+          <button
+            type="button"
+            className="nc-icon-btn"
+            aria-label="Close settings"
+            tabIndex={drawerOpen ? 0 : -1}
+            onClick={() => setDrawerOpen(false)}
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+        <button
+          type="button"
+          className="nc-btn"
+          style={{ justifyContent: 'flex-start' }}
+          tabIndex={drawerOpen ? 0 : -1}
+          onClick={toggleTheme}
+        >
+          <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
+          <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
+        </button>
+        <div style={{ color: 'var(--nc-text-muted)', fontSize: '12.5px', lineHeight: 1.5 }}>
+          Sign in to access Notes, Whiteboard, Database, Search, Backlinks, Plugins, and Admin settings. On Android, tap <strong>Server</strong> at the top to configure TLS pin, Biometric lock, and Screenshot protection.
+        </div>
+      </aside>
+
       <button
         type="button"
         className="nc-icon-btn"
@@ -77,7 +155,7 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
       >
         <div>
           <div className="nc-brand" style={{ marginBottom: '12px' }}>
-            <Icon name="note" size={18} />
+            <Icon name="brand" size={22} />
             <span>NoteCraft</span>
           </div>
           <h1 style={{ margin: 0, fontSize: '21px', fontWeight: 700, letterSpacing: '-0.02em' }}>

@@ -107,4 +107,74 @@ describe('Shell & AuthGate responsive UI', () => {
       ),
     );
   });
+
+  it('opens and closes left and right settings drawers via horizontal touch swipe on mobile', async () => {
+    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 390 });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    const { container } = render(<Shell />);
+    await screen.findByText('Select or create an item');
+
+    const app = container.querySelector('.nc-app') as HTMLElement;
+    const leftAside = container.querySelector('.nc-sidebar') as HTMLElement;
+    const rightAside = container.querySelector('.nc-right-drawer') as HTMLElement;
+
+    expect(leftAside.classList.contains('nc-sidebar--open')).toBe(false);
+    expect(rightAside.classList.contains('nc-right-drawer--open')).toBe(false);
+
+    // Swipe right opens left sidebar
+    fireEvent.touchStart(app, { touches: [{ clientX: 60, clientY: 240 }] });
+    fireEvent.touchEnd(app, { changedTouches: [{ clientX: 190, clientY: 248 }] });
+    expect(leftAside.classList.contains('nc-sidebar--open')).toBe(true);
+
+    // Swipe left closes left sidebar first
+    fireEvent.touchStart(app, { touches: [{ clientX: 200, clientY: 240 }] });
+    fireEvent.touchEnd(app, { changedTouches: [{ clientX: 80, clientY: 245 }] });
+    expect(leftAside.classList.contains('nc-sidebar--open')).toBe(false);
+    expect(rightAside.classList.contains('nc-right-drawer--open')).toBe(false);
+
+    // Second swipe left opens right settings & context drawer
+    fireEvent.touchStart(app, { touches: [{ clientX: 300, clientY: 240 }] });
+    fireEvent.touchEnd(app, { changedTouches: [{ clientX: 140, clientY: 244 }] });
+    expect(rightAside.classList.contains('nc-right-drawer--open')).toBe(true);
+
+    // Swipe right closes right drawer
+    fireEvent.touchStart(app, { touches: [{ clientX: 160, clientY: 240 }] });
+    fireEvent.touchEnd(app, { changedTouches: [{ clientX: 290, clientY: 245 }] });
+    expect(rightAside.classList.contains('nc-right-drawer--open')).toBe(false);
+
+    // Mid-screen horizontal drag inside a .nc-kanban-board must not steal scroll,
+    // while starting near the left edge (<= 48px) still opens the left drawer
+    const kanban = document.createElement('div');
+    kanban.className = 'nc-kanban-board';
+    app.appendChild(kanban);
+
+    fireEvent.touchStart(kanban, { touches: [{ clientX: 140, clientY: 240 }] });
+    fireEvent.touchEnd(kanban, { changedTouches: [{ clientX: 280, clientY: 245 }] });
+    expect(leftAside.classList.contains('nc-sidebar--open')).toBe(false);
+
+    fireEvent.touchStart(kanban, { touches: [{ clientX: 24, clientY: 240 }] });
+    fireEvent.touchEnd(kanban, { changedTouches: [{ clientX: 180, clientY: 245 }] });
+    expect(leftAside.classList.contains('nc-sidebar--open')).toBe(true);
+  });
 });

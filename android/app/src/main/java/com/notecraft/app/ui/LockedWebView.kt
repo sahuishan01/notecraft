@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -68,6 +71,7 @@ import com.notecraft.app.update.UpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -81,6 +85,7 @@ fun LockedWebView(
     var blockedNotice by remember { mutableStateOf<String?>(null) }
     var webLoadError by remember { mutableStateOf<String?>(null) }
     var pageProgress by remember { mutableIntStateOf(0) }
+    var initialPageLoaded by remember(config, retryNonce) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var updating by remember { mutableStateOf(false) }
@@ -91,6 +96,8 @@ fun LockedWebView(
     LaunchedEffect(config, retryNonce) {
         checkOutcome = null
         webLoadError = null
+        initialPageLoaded = false
+        pageProgress = 0
         val outcome = withContext(Dispatchers.IO) {
             TlsPinVerifier.verifyPinnedOriginDetailed(config.serverUrl, config.spkiPin)
         }
@@ -109,6 +116,24 @@ fun LockedWebView(
         webViewRef?.goBack()
     }
 
+    val swipeToSettingsModifier = Modifier.pointerInput(onOpenSettings) {
+        var totalDrag = 0f
+        var triggered = false
+        detectHorizontalDragGestures(
+            onDragStart = {
+                totalDrag = 0f
+                triggered = false
+            },
+            onHorizontalDrag = { _, dragAmount ->
+                totalDrag += dragAmount
+                if (!triggered && abs(totalDrag) > 120f) {
+                    triggered = true
+                    onOpenSettings()
+                }
+            },
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -120,6 +145,7 @@ fun LockedWebView(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF242926))
+                .then(swipeToSettingsModifier)
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -149,6 +175,8 @@ fun LockedWebView(
                     webLoadError = null
                     val wv = webViewRef
                     if (wv != null && checkOutcome is PinVerifyOutcome.Verified) {
+                        initialPageLoaded = false
+                        pageProgress = 10
                         wv.loadUrl(config.serverUrl)
                     } else {
                         retryNonce += 1
@@ -267,19 +295,19 @@ fun LockedWebView(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (val outcome = checkOutcome) {
                 null -> {
-                    Text(
-                        text = "Verifying pinned TLS certificate...",
-                        color = Color(0xFFA3ABA4),
-                        modifier = Modifier.align(Alignment.Center),
+                    WorkspaceLoader(
+                        label = "Verifying pinned TLS certificate...",
+                        modifier = Modifier.fillMaxSize().then(swipeToSettingsModifier),
                     )
                 }
 
                 is PinVerifyOutcome.PinMismatch -> {
                     Column(
                         modifier = Modifier
-                            .align(Alignment.Center)
+                            .fillMaxSize()
+                            .then(swipeToSettingsModifier)
                             .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
@@ -313,9 +341,10 @@ fun LockedWebView(
                 is PinVerifyOutcome.ConnectionError -> {
                     Column(
                         modifier = Modifier
-                            .align(Alignment.Center)
+                            .fillMaxSize()
+                            .then(swipeToSettingsModifier)
                             .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
@@ -375,6 +404,9 @@ fun LockedWebView(
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView, newProgress: Int) {
                                         pageProgress = newProgress
+                                        if (newProgress >= 95) {
+                                            initialPageLoaded = true
+                                        }
                                     }
 
                                     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
@@ -423,6 +455,10 @@ fun LockedWebView(
                                         webLoadError = null
                                     }
 
+                                    override fun onPageFinished(view: WebView, url: String?) {
+                                        initialPageLoaded = true
+                                    }
+
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView,
                                         request: WebResourceRequest,
@@ -444,6 +480,7 @@ fun LockedWebView(
                                         error: WebResourceError,
                                     ) {
                                         if (request.isForMainFrame) {
+                                            initialPageLoaded = true
                                             webLoadError = "Page load failed (${error.errorCode}): ${error.description}"
                                         }
                                     }
@@ -454,6 +491,7 @@ fun LockedWebView(
                                         errorResponse: WebResourceResponse,
                                     ) {
                                         if (request.isForMainFrame && errorResponse.statusCode >= 400) {
+                                            initialPageLoaded = true
                                             webLoadError = "Server returned HTTP ${errorResponse.statusCode}"
                                         }
                                     }
@@ -464,6 +502,7 @@ fun LockedWebView(
                                         error: SslError,
                                     ) {
                                         handler.cancel()
+                                        initialPageLoaded = true
                                         checkOutcome = PinVerifyOutcome.PinMismatch(
                                             "WebView SSL handshake rejected (code ${error.primaryError}).",
                                         )
@@ -473,6 +512,7 @@ fun LockedWebView(
                                         view: WebView,
                                         detail: RenderProcessGoneDetail,
                                     ): Boolean {
+                                        initialPageLoaded = true
                                         webLoadError = "Web renderer stopped (crashed=${detail.didCrash()}). Tap Reload."
                                         return true
                                     }
@@ -492,11 +532,20 @@ fun LockedWebView(
                         },
                     )
 
+                    if (!initialPageLoaded && webLoadError == null) {
+                        val pct = pageProgress.coerceAtLeast(5)
+                        WorkspaceLoader(
+                            label = "Loading workspace... ($pct%)",
+                            modifier = Modifier.fillMaxSize().then(swipeToSettingsModifier),
+                        )
+                    }
+
                     if (webLoadError != null) {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(Color(0xFF1D211F))
+                                .then(swipeToSettingsModifier)
                                 .padding(24.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -514,6 +563,8 @@ fun LockedWebView(
                             Button(
                                 onClick = {
                                     webLoadError = null
+                                    initialPageLoaded = false
+                                    pageProgress = 10
                                     webViewRef?.loadUrl(config.serverUrl)
                                 },
                                 colors = ButtonDefaults.buttonColors(
@@ -528,5 +579,36 @@ fun LockedWebView(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WorkspaceLoader(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(Color(0xFF1D211F))
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_notecraft_logo),
+            contentDescription = "NoteCraft",
+            modifier = Modifier.size(52.dp),
+        )
+        CircularProgressIndicator(
+            color = Color(0xFF84AC97),
+            trackColor = Color(0xFF2D3330),
+            strokeWidth = 3.dp,
+            modifier = Modifier.size(30.dp),
+        )
+        Text(
+            text = label,
+            color = Color(0xFFA3ABA4),
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }

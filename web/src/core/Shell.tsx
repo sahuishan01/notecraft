@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import type { Item, UpdateItemInput } from '../sdk';
 import { AdminPanel } from './AdminPanel';
 import { api, formatBytes, type AuthUser } from './api';
@@ -9,6 +9,7 @@ import { PluginHost, type NotificationToast } from './pluginHost';
 import { PluginSettings } from './PluginSettings';
 import { PublicShareView } from './PublicShareView';
 import { ShareDialog } from './ShareDialog';
+import { createSwipeStart, resolveSwipeDirection, type SwipeStart } from './swipe';
 import { useTheme } from './theme';
 import { builtInPlugins } from '../plugins/registry';
 
@@ -47,6 +48,7 @@ function AuthenticatedShell() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
   const [loading, setLoading] = useState(true);
+  const swipeStartRef = useRef<SwipeStart | null>(null);
 
   const notify = useCallback((message: string, level: 'info' | 'success' | 'error' = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -220,8 +222,9 @@ function AuthenticatedShell() {
 
   if (authChecking) {
     return (
-      <div className="nc-empty-state" style={{ height: '100dvh' }}>
-        <div style={{ color: 'var(--nc-text-muted)' }}>Checking session...</div>
+      <div className="nc-loader-wrap" style={{ height: '100dvh' }} role="status" aria-live="polite">
+        <div className="nc-spinner" />
+        <span>Checking session...</span>
       </div>
     );
   }
@@ -315,8 +318,54 @@ function AuthenticatedShell() {
     .filter(Boolean)
     .join(' ');
 
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1 || settingsOpen || adminOpen || shareOpen || paletteOpen) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    if (!touch) return;
+    swipeStartRef.current = createSwipeStart(
+      touch.clientX,
+      touch.clientY,
+      window.innerWidth,
+      e.target,
+    );
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || e.changedTouches.length === 0) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+
+    const dir = resolveSwipeDirection(start, touch.clientX, touch.clientY);
+    if (!dir) return;
+
+    if (window.innerWidth < 1024) {
+      if (dir === 'right') {
+        if (rightDrawerOpen) {
+          setRightDrawerOpen(false);
+        } else {
+          setLeftDrawerOpen(true);
+        }
+      } else if (leftDrawerOpen) {
+        setLeftDrawerOpen(false);
+      } else {
+        setRightDrawerOpen(true);
+      }
+    } else {
+      setDesktopSidebarHidden(dir === 'left');
+    }
+  };
+
   return (
-    <div className="nc-app">
+    <div
+      className="nc-app"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
       {(leftDrawerOpen || rightDrawerOpen) && (
         <div
           className="nc-drawer-backdrop"
@@ -378,8 +427,9 @@ function AuthenticatedShell() {
             My Workspace ({ownedItems.length})
           </div>
           {loading ? (
-            <div style={{ color: 'var(--nc-text-muted)', padding: '6px 4px', fontSize: '13px' }}>
-              Loading...
+            <div className="nc-loader-wrap" style={{ minHeight: '90px', padding: '12px' }} role="status">
+              <div className="nc-spinner" />
+              <span>Loading workspace...</span>
             </div>
           ) : ownedItems.length === 0 ? (
             <div
@@ -432,7 +482,7 @@ function AuthenticatedShell() {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
             <button
               type="button"
               className="nc-btn"
@@ -444,6 +494,14 @@ function AuthenticatedShell() {
             >
               <Icon name="plugins" size={14} />
               <span>Plugins ({enabledCount})</span>
+            </button>
+            <button
+              type="button"
+              className="nc-btn"
+              aria-label={`Theme: ${theme === 'dark' ? 'Dark' : 'Light'}`}
+              onClick={toggleTheme}
+            >
+              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} />
             </button>
             {user.role === 'admin' && (
               <button
@@ -551,16 +609,14 @@ function AuthenticatedShell() {
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
             </button>
 
-            {rightPanels.length > 0 && (
-              <button
-                type="button"
-                className="nc-icon-btn"
-                aria-label="Toggle context panels"
-                onClick={() => setRightDrawerOpen((v) => !v)}
-              >
-                <Icon name="panelRight" size={17} />
-              </button>
-            )}
+            <button
+              type="button"
+              className="nc-icon-btn"
+              aria-label="Toggle context panels"
+              onClick={() => setRightDrawerOpen((v) => !v)}
+            >
+              <Icon name="panelRight" size={17} />
+            </button>
           </div>
         </header>
 
@@ -628,22 +684,84 @@ function AuthenticatedShell() {
         </main>
       </div>
 
-      {/* Right Context Drawer */}
-      {rightPanels.length > 0 && (
-        <aside
-          className={`nc-right-drawer ${rightDrawerOpen ? 'nc-right-drawer--open' : ''}`}
-          aria-label="Context panels"
-        >
-          {rightPanels.map((panel) => (
-            <div key={panel.id}>
-              <div className="nc-section-label" style={{ marginBottom: '8px' }}>
-                {panel.title}
-              </div>
-              <panel.Component activeItem={activeItem} host={scopedHost} />
+      {/* Right Context & Settings Drawer */}
+      <aside
+        className={`nc-right-drawer ${rightDrawerOpen ? 'nc-right-drawer--open' : ''}`}
+        aria-label="Context panels"
+      >
+        {rightPanels.map((panel) => (
+          <div key={panel.id}>
+            <div className="nc-section-label" style={{ marginBottom: '8px' }}>
+              {panel.title}
             </div>
-          ))}
-        </aside>
-      )}
+            <panel.Component activeItem={activeItem} host={scopedHost} />
+          </div>
+        ))}
+
+        <div style={{ marginTop: 'auto', borderTop: '1px solid var(--nc-border)', paddingTop: '12px' }}>
+          <div className="nc-section-label" style={{ marginBottom: '8px' }}>
+            Settings
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <button
+              type="button"
+              className="nc-btn"
+              style={{ justifyContent: 'flex-start' }}
+              onClick={toggleTheme}
+            >
+              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} />
+              <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} theme</span>
+            </button>
+            <button
+              type="button"
+              className="nc-btn"
+              style={{ justifyContent: 'flex-start' }}
+              onClick={() => {
+                setSettingsOpen(true);
+                setRightDrawerOpen(false);
+              }}
+            >
+              <Icon name="plugins" size={14} />
+              <span>Plugins ({enabledCount})</span>
+            </button>
+            {user.role === 'admin' && (
+              <button
+                type="button"
+                className="nc-btn nc-btn-primary"
+                style={{ justifyContent: 'flex-start' }}
+                onClick={() => {
+                  setAdminOpen(true);
+                  setRightDrawerOpen(false);
+                }}
+              >
+                <Icon name="admin" size={14} />
+                <span>Admin Panel</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="nc-btn"
+              style={{ justifyContent: 'flex-start' }}
+              onClick={() => {
+                setPaletteOpen(true);
+                setRightDrawerOpen(false);
+              }}
+            >
+              <Icon name="search" size={14} />
+              <span>Search & Commands</span>
+            </button>
+            <button
+              type="button"
+              className="nc-btn nc-btn-ghost"
+              style={{ justifyContent: 'flex-start' }}
+              onClick={() => void handleLogout()}
+            >
+              <Icon name="signout" size={14} />
+              <span>Sign out ({user.username})</span>
+            </button>
+          </div>
+        </div>
+      </aside>
 
       {paletteOpen && (
         <CommandPalette

@@ -9,8 +9,9 @@ export function LazyWhiteboardEditor(props: ItemEditorProps) {
   return (
     <Suspense
       fallback={
-        <div style={{ padding: '24px', color: 'var(--nc-text-muted)', fontSize: '14px' }}>
-          Loading whiteboard studio...
+        <div className="nc-loader-wrap" role="status" aria-live="polite">
+          <div className="nc-spinner" />
+          <span>Loading whiteboard studio...</span>
         </div>
       }
     >
