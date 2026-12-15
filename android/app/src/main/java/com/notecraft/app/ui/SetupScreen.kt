@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.notecraft.app.BuildConfig
 import com.notecraft.app.R
 import com.notecraft.app.security.LockMode
 import com.notecraft.app.security.LockPolicy
@@ -62,6 +63,7 @@ import com.notecraft.app.security.VaultConfig
 import com.notecraft.app.shortcuts.DailyNoteTileService
 import com.notecraft.app.shortcuts.QuickNoteTileService
 import com.notecraft.app.shortcuts.SearchNoteTileService
+import com.notecraft.app.update.AppUpdater
 import com.notecraft.app.widgets.NoteCraftMiniWidgetProvider
 import com.notecraft.app.widgets.NoteCraftQuickBarWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +133,7 @@ fun SetupScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isSettingsMode = initialConfig != null
     var urlInput by remember { mutableStateOf(initialConfig?.serverUrl ?: "https://") }
     var requireBiometric by remember { mutableStateOf(initialConfig?.requireBiometric ?: true) }
     var flagSecure by remember { mutableStateOf(initialConfig?.flagSecure ?: true) }
@@ -141,6 +144,8 @@ fun SetupScreen(
     var probing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var shortcutStatus by remember { mutableStateOf<String?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
     var probeResult by remember {
         mutableStateOf(
             initialConfig?.let {
@@ -149,48 +154,7 @@ fun SetupScreen(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SlateBg)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_notecraft_logo),
-                contentDescription = "NoteCraft",
-                modifier = Modifier.size(36.dp),
-            )
-            Text(
-                text = "NoteCraft Secure Shell",
-                style = MaterialTheme.typography.headlineSmall,
-                color = AlabasterText,
-                fontWeight = FontWeight.Bold,
-            )
-        }
-        Text(
-            text = "Connect to your self-hosted NoteCraft HTTPS server with hardware-backed SPKI certificate pinning.",
-            color = MutedText,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-
-        if (tamperWarning != null) {
-            Text(
-                text = tamperWarning,
-                color = CoralDanger,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, CoralDanger, RoundedCornerShape(8.dp))
-                    .padding(12.dp),
-            )
-        }
-
+    val serverCard: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -199,6 +163,11 @@ fun SetupScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Text(
+                text = "Server Connection & TLS Certificate Pin",
+                color = AlabasterText,
+                fontWeight = FontWeight.SemiBold,
+            )
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = {
@@ -268,7 +237,9 @@ fun SetupScreen(
                 }
             }
         }
+    }
 
+    val lockCard: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -277,6 +248,11 @@ fun SetupScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Text(
+                text = "Lock & Device Security",
+                color = AlabasterText,
+                fontWeight = FontWeight.SemiBold,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -391,7 +367,9 @@ fun SetupScreen(
                 Switch(checked = flagSecure, onCheckedChange = { flagSecure = it })
             }
         }
+    }
 
+    val shortcutsAndUpdatesCard: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -401,15 +379,50 @@ fun SetupScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Home Widgets & Status Bar Quick Settings",
+                text = "Widgets, Quick Tiles & App Updates",
                 color = AlabasterText,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Pin NoteCraft quick-capture widgets to your home screen or add Quick Settings tiles in your status bar shade.",
+                text = "App version v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}). Pin widgets, add status bar tiles, or check for updates.",
                 color = MutedText,
                 style = MaterialTheme.typography.bodySmall,
             )
+
+            if (probeResult != null) {
+                OutlinedButton(
+                    enabled = !checkingUpdate,
+                    onClick = {
+                        val pin = probeResult ?: return@OutlinedButton
+                        checkingUpdate = true
+                        updateStatusText = null
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                AppUpdater.checkForUpdate(pin.normalizedUrl, pin.spkiPin)
+                            }
+                            checkingUpdate = false
+                            updateStatusText = when {
+                                res == null -> "Unable to reach update endpoint on server."
+                                res.updateAvailable -> "Update available: v${res.latestVersionName} (close settings to install)."
+                                else -> "You are on the latest version (v${BuildConfig.VERSION_NAME})."
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        if (checkingUpdate) "Checking for Updates..." else "Check for App Update",
+                        color = SageAccent,
+                    )
+                }
+                if (updateStatusText != null) {
+                    Text(
+                        text = updateStatusText!!,
+                        color = SageAccent,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -481,6 +494,63 @@ fun SetupScreen(
                 )
             }
         }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SlateBg)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_notecraft_logo),
+                contentDescription = "NoteCraft",
+                modifier = Modifier.size(36.dp),
+            )
+            Text(
+                text = if (isSettingsMode) "NoteCraft App Settings" else "NoteCraft Secure Shell",
+                style = MaterialTheme.typography.headlineSmall,
+                color = AlabasterText,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Text(
+            text = if (isSettingsMode) {
+                "Configure lock rules, screenshot protection, widgets, Quick Settings tiles, updates, and server TLS pinning. For password & editor theme/font customizations, open Settings inside the workspace."
+            } else {
+                "Connect to your self-hosted NoteCraft HTTPS server with hardware-backed SPKI certificate pinning."
+            },
+            color = MutedText,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+
+        if (tamperWarning != null) {
+            Text(
+                text = tamperWarning,
+                color = CoralDanger,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, CoralDanger, RoundedCornerShape(8.dp))
+                    .padding(12.dp),
+            )
+        }
+
+        if (isSettingsMode) {
+            lockCard()
+            shortcutsAndUpdatesCard()
+            serverCard()
+        } else {
+            serverCard()
+            lockCard()
+            shortcutsAndUpdatesCard()
+        }
 
         Spacer(modifier = Modifier.height(4.dp))
 
@@ -506,7 +576,7 @@ fun SetupScreen(
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(if (initialConfig == null) "Trust Pin & Open Workspace" else "Save Settings")
+            Text(if (initialConfig == null) "Trust Pin & Open Workspace" else "Save App Settings")
         }
 
         if (onCancel != null) {
@@ -514,7 +584,7 @@ fun SetupScreen(
                 onClick = onCancel,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Cancel", color = AlabasterText)
+                Text("Back to Workspace", color = AlabasterText)
             }
         }
     }

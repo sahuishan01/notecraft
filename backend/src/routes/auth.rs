@@ -71,6 +71,12 @@ pub struct AuthCredentials {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ChangePasswordInput {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct LookupQuery {
     pub q: Option<String>,
 }
@@ -372,6 +378,47 @@ pub async fn logout(State(pool): State<SqlitePool>, headers: HeaderMap) -> Resul
         res.headers_mut().insert(SET_COOKIE, val);
     }
     Ok(res)
+}
+
+pub async fn change_password(
+    State(pool): State<SqlitePool>,
+    user: AuthUser,
+    headers: HeaderMap,
+    Json(input): Json<ChangePasswordInput>,
+) -> Result<StatusCode, AppError> {
+    if input.new_password.len() < 8 {
+        return Err(AppError::BadRequest(
+            "new_password must be at least 8 characters".into(),
+        ));
+    }
+
+    let current_hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
+        .bind(&user.id)
+        .fetch_one(&pool)
+        .await?;
+
+    let parsed = PasswordHash::new(&current_hash).map_err(|_| AppError::Unauthorized)?;
+    Argon2::default()
+        .verify_password(input.current_password.as_bytes(), &parsed)
+        .map_err(|_| AppError::Unauthorized)?;
+
+    let next_hash = hash_password(&input.new_password)?;
+    sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+        .bind(&next_hash)
+        .bind(&user.id)
+        .execute(&pool)
+        .await?;
+
+    if let Some(raw_token) = extract_token_from_headers(&headers) {
+        let current_token_hash = hash_session_token(&raw_token);
+        sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+            .bind(&user.id)
+            .bind(&current_token_hash)
+            .execute(&pool)
+            .await?;
+    }
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn lookup_users(

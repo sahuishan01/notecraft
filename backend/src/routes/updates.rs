@@ -2,8 +2,8 @@ use crate::error::AppError;
 use crate::routes::auth::AdminUser;
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-use axum::http::StatusCode;
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::Json;
 use chrono::Utc;
@@ -357,6 +357,7 @@ pub async fn download_update(State(pool): State<SqlitePool>) -> Result<Response,
         )));
     }
 
+    let content_len = upstream.content_length();
     let stream = upstream.bytes_stream();
     let body = Body::from_stream(stream);
     let mut res = Response::new(body);
@@ -373,6 +374,11 @@ pub async fn download_update(State(pool): State<SqlitePool>) -> Result<Response,
             .parse()
             .expect("valid header"),
     );
+    if let Some(len) = content_len {
+        if let Ok(val) = HeaderValue::from_str(&len.to_string()) {
+            res.headers_mut().insert(CONTENT_LENGTH, val);
+        }
+    }
     Ok(res)
 }
 

@@ -148,6 +148,7 @@ object AppUpdater {
         serverUrl: String,
         spkiPin: String,
         info: UpdateInfo,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, phase: String) -> Unit = { _, _, _ -> },
     ): File {
         val client = buildPinnedClient(serverUrl, spkiPin)
         val safePath = if (info.downloadPath.startsWith("/")) info.downloadPath else "/api/v1/app/update/download"
@@ -163,11 +164,28 @@ object AppUpdater {
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("Download failed with HTTP ${resp.statusCodeSafe()}")
                 }
-                val stream = resp.body?.byteStream()
-                    ?: throw IllegalStateException("Empty update response")
-                FileOutputStream(targetFile).use { out ->
-                    stream.copyTo(out)
+                val body = resp.body ?: throw IllegalStateException("Empty update response")
+                val totalBytes = body.contentLength()
+                var downloaded = 0L
+                var lastReported = 0L
+                onProgress(0L, totalBytes, "downloading")
+
+                body.byteStream().use { input ->
+                    FileOutputStream(targetFile).use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            if (downloaded - lastReported >= 32 * 1024L || (totalBytes > 0 && downloaded == totalBytes)) {
+                                lastReported = downloaded
+                                onProgress(downloaded, totalBytes, "downloading")
+                            }
+                        }
+                    }
                 }
+                onProgress(downloaded, totalBytes, "verifying")
             }
 
             val actualSha = targetFile.inputStream().use { computeSha256(it) }

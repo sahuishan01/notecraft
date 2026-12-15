@@ -433,3 +433,67 @@ async fn app_update_config_and_check_modes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(check_disabled["update_available"], false);
 }
+
+#[tokio::test]
+async fn self_service_password_change_validates_current_and_keeps_active_session() {
+    let pool = init_pool("sqlite::memory:").await.unwrap();
+    let app = build_router(pool, None);
+
+    let (status, _, cookie) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "username": "alice", "password": "old-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let cookie = cookie.unwrap();
+
+    // Wrong current password rejected
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/password",
+        Some(&cookie),
+        Some(json!({ "current_password": "wrong-password", "new_password": "new-password-2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Valid current password updates hash and preserves current session
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/password",
+        Some(&cookie),
+        Some(json!({ "current_password": "old-password-1", "new_password": "new-password-2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, me, _) = send_req(&app, "GET", "/api/v1/auth/me", Some(&cookie), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["authenticated"], true);
+
+    // Old password rejected, new password succeeds
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "alice", "password": "old-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "alice", "password": "new-password-2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

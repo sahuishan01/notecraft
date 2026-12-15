@@ -147,6 +147,12 @@ export const api = {
     logout(): Promise<void> {
       return request<void>('/api/v1/auth/logout', { method: 'POST' });
     },
+    changePassword(current_password: string, new_password: string): Promise<void> {
+      return request<void>('/api/v1/auth/password', {
+        method: 'POST',
+        body: JSON.stringify({ current_password, new_password }),
+      });
+    },
   },
   users: {
     lookup(q = ''): Promise<UserLookupItem[]> {

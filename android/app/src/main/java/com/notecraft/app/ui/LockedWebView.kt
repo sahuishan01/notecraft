@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,7 +36,9 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,21 +51,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.notecraft.app.BuildConfig
 import com.notecraft.app.R
+import java.util.Locale
 import com.notecraft.app.security.PinVerifyOutcome
 import com.notecraft.app.security.TlsPinVerifier
 import com.notecraft.app.security.VaultConfig
@@ -92,6 +100,9 @@ fun LockedWebView(
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var updating by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf<String?>(null) }
+    var downloadBytes by remember { mutableLongStateOf(0L) }
+    var downloadTotalBytes by remember { mutableLongStateOf(-1L) }
+    var updatePhase by remember { mutableStateOf("ready") }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -148,13 +159,17 @@ fun LockedWebView(
         )
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF1D211F))
-            .navigationBarsPadding()
-            .imePadding(),
+            .background(Color(0xFF1D211F)),
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -199,7 +214,7 @@ fun LockedWebView(
                     Text("Reload", color = Color(0xFFA3ABA4))
                 }
                 TextButton(onClick = onOpenSettings) {
-                    Text("Server", color = Color(0xFF84AC97))
+                    Text("Settings", color = Color(0xFF84AC97))
                 }
                 if (config.requireBiometric) {
                     TextButton(onClick = onLockApp) {
@@ -235,73 +250,6 @@ fun LockedWebView(
                 )
                 TextButton(onClick = { blockedNotice = null }) {
                     Text("Dismiss", color = Color(0xFFE8E6DF))
-                }
-            }
-        }
-
-        if (updateInfo != null) {
-            val info = updateInfo!!
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF28332D))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Update available: v${info.latestVersionName}",
-                        color = Color(0xFF84AC97),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(
-                            enabled = !updating,
-                            onClick = {
-                                updating = true
-                                updateError = null
-                                scope.launch {
-                                    try {
-                                        val apk = withContext(Dispatchers.IO) {
-                                            AppUpdater.downloadAndVerifyApk(
-                                                context,
-                                                config.serverUrl,
-                                                config.spkiPin,
-                                                info,
-                                            )
-                                        }
-                                        AppUpdater.installApk(context, apk)
-                                    } catch (e: Exception) {
-                                        updateError = e.message ?: "Update failed"
-                                    } finally {
-                                        updating = false
-                                    }
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF84AC97),
-                                contentColor = Color(0xFF16201B),
-                            ),
-                        ) {
-                            Text(if (updating) "Verifying..." else "Install")
-                        }
-                        if (!info.mandatory) {
-                            TextButton(onClick = { updateInfo = null }) {
-                                Text("Later", color = Color(0xFFA3ABA4))
-                            }
-                        }
-                    }
-                }
-                if (updateError != null) {
-                    Text(
-                        text = updateError!!,
-                        color = Color(0xFFDC8A82),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                 }
             }
         }
@@ -598,8 +546,174 @@ fun LockedWebView(
                 }
             }
         }
+        }
+
+        if (updateInfo != null) {
+            val info = updateInfo!!
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xC20E1210))
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .fillMaxWidth()
+                        .background(Color(0xFF242926), RoundedCornerShape(14.dp))
+                        .border(1.dp, Color(0xFF84AC97), RoundedCornerShape(14.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_notecraft_logo),
+                            contentDescription = "NoteCraft",
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Update Available: v${info.latestVersionName}",
+                                color = Color(0xFFE8E6DF),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Installed v${BuildConfig.VERSION_NAME} • Verified OTA via pinned TLS",
+                                color = Color(0xFFA3ABA4),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+
+                    if (info.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = info.releaseNotes,
+                            color = Color(0xFFA3ABA4),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (updating) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (updatePhase == "downloading" && downloadTotalBytes > 0L) {
+                                val fraction = (downloadBytes.toFloat() / downloadTotalBytes.toFloat()).coerceIn(0f, 1f)
+                                val pct = (fraction * 100f).toInt()
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                    color = Color(0xFF84AC97),
+                                    trackColor = Color(0xFF2D3330),
+                                )
+                                Text(
+                                    text = "Downloading APK: ${formatMb(downloadBytes)} / ${formatMb(downloadTotalBytes)} ($pct%)",
+                                    color = Color(0xFF84AC97),
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                    color = Color(0xFF84AC97),
+                                    trackColor = Color(0xFF2D3330),
+                                )
+                                val statusText = if (updatePhase == "verifying") {
+                                    "Verifying SHA-256 digest & signing certificate..."
+                                } else {
+                                    "Downloading APK... ${formatMb(downloadBytes)}"
+                                }
+                                Text(
+                                    text = statusText,
+                                    color = Color(0xFF84AC97),
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+
+                    if (updateError != null) {
+                        Text(
+                            text = updateError!!,
+                            color = Color(0xFFDC8A82),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            enabled = !updating,
+                            onClick = {
+                                updating = true
+                                updateError = null
+                                downloadBytes = 0L
+                                downloadTotalBytes = -1L
+                                updatePhase = "downloading"
+                                scope.launch {
+                                    try {
+                                        val apk = withContext(Dispatchers.IO) {
+                                            AppUpdater.downloadAndVerifyApk(
+                                                context,
+                                                config.serverUrl,
+                                                config.spkiPin,
+                                                info,
+                                                onProgress = { dl, total, phase ->
+                                                    scope.launch {
+                                                        downloadBytes = dl
+                                                        downloadTotalBytes = total
+                                                        updatePhase = phase
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        AppUpdater.installApk(context, apk)
+                                    } catch (e: Exception) {
+                                        updateError = e.message ?: "Update failed"
+                                    } finally {
+                                        updating = false
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF84AC97),
+                                contentColor = Color(0xFF16201B),
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (updating) "Updating..." else "Download & Install")
+                        }
+                        if (!info.mandatory && !updating) {
+                            OutlinedButton(
+                                onClick = { updateInfo = null },
+                            ) {
+                                Text("Later", color = Color(0xFFE8E6DF))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
+
+private fun formatMb(bytes: Long): String =
+    String.format(Locale.US, "%.2f MB", bytes.coerceAtLeast(0L) / (1024.0 * 1024.0))
 
 @Composable
 private fun WorkspaceLoader(

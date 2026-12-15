@@ -310,7 +310,7 @@
 /* Rich Prose Note Editor */
 .nc-note-container {
   width: 100%;
-  max-width: 72ch;
+  max-width: var(--nc-note-max-w);
   margin: 0 auto;
   padding: 24px 28px 48px;
 }
@@ -358,7 +358,8 @@
 .nc-tiptap .ProseMirror {
   outline: none;
   min-height: 360px;
-  font-size: 15.5px;
+  font-family: var(--nc-editor-font-family);
+  font-size: var(--nc-editor-font-size);
   line-height: 1.65;
   color: var(--nc-text);
 }

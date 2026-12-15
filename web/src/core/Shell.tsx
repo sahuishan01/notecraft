@@ -8,9 +8,10 @@ import { Icon } from './icons';
 import { PluginHost, type NotificationToast } from './pluginHost';
 import { PluginSettings } from './PluginSettings';
 import { PublicShareView } from './PublicShareView';
+import { SettingsPanel } from './SettingsPanel';
 import { ShareDialog } from './ShareDialog';
 import { createSwipeStart, resolveSwipeDirection, type SwipeStart } from './swipe';
-import { useTheme } from './theme';
+import { useTheme, useWorkspacePreferences } from './theme';
 import { builtInPlugins } from '../plugins/registry';
 
 function getPublicShareToken(): string | null {
@@ -31,6 +32,7 @@ export function Shell() {
 
 function AuthenticatedShell() {
   const { theme, toggleTheme } = useTheme();
+  const { prefs, updatePrefs } = useWorkspacePreferences();
   const [host] = useState(() => new PluginHost(builtInPlugins));
   const [, setVersion] = useState(0);
   const [authChecking, setAuthChecking] = useState(true);
@@ -40,6 +42,7 @@ function AuthenticatedShell() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [workspaceSettingsOpen, setWorkspaceSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
@@ -342,7 +345,14 @@ function AuthenticatedShell() {
     .join(' ');
 
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length !== 1 || settingsOpen || adminOpen || shareOpen || paletteOpen) {
+    if (
+      e.touches.length !== 1 ||
+      settingsOpen ||
+      workspaceSettingsOpen ||
+      adminOpen ||
+      shareOpen ||
+      paletteOpen
+    ) {
       swipeStartRef.current = null;
       return;
     }
@@ -511,20 +521,24 @@ function AuthenticatedShell() {
               className="nc-btn"
               style={{ flex: 1 }}
               onClick={() => {
+                setWorkspaceSettingsOpen(true);
+                setLeftDrawerOpen(false);
+              }}
+            >
+              <Icon name="settings" size={14} />
+              <span>Settings</span>
+            </button>
+            <button
+              type="button"
+              className="nc-btn"
+              style={{ flex: 1 }}
+              onClick={() => {
                 setSettingsOpen(true);
                 setLeftDrawerOpen(false);
               }}
             >
               <Icon name="plugins" size={14} />
               <span>Plugins ({enabledCount})</span>
-            </button>
-            <button
-              type="button"
-              className="nc-btn"
-              aria-label={`Theme: ${theme === 'dark' ? 'Dark' : 'Light'}`}
-              onClick={toggleTheme}
-            >
-              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={14} />
             </button>
             {user.role === 'admin' && (
               <button
@@ -622,6 +636,15 @@ function AuthenticatedShell() {
                 <span>Share</span>
               </button>
             )}
+
+            <button
+              type="button"
+              className="nc-icon-btn"
+              aria-label="Workspace settings"
+              onClick={() => setWorkspaceSettingsOpen(true)}
+            >
+              <Icon name="settings" size={17} />
+            </button>
 
             <button
               type="button"
@@ -728,6 +751,18 @@ function AuthenticatedShell() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             <button
               type="button"
+              className="nc-btn nc-btn-primary"
+              style={{ justifyContent: 'flex-start' }}
+              onClick={() => {
+                setWorkspaceSettingsOpen(true);
+                setRightDrawerOpen(false);
+              }}
+            >
+              <Icon name="settings" size={14} />
+              <span>Settings & Password Reset</span>
+            </button>
+            <button
+              type="button"
               className="nc-btn"
               style={{ justifyContent: 'flex-start' }}
               onClick={toggleTheme}
@@ -795,6 +830,20 @@ function AuthenticatedShell() {
       )}
 
       {settingsOpen && <PluginSettings host={host} onClose={() => setSettingsOpen(false)} />}
+
+      {workspaceSettingsOpen && (
+        <SettingsPanel
+          user={user}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          prefs={prefs}
+          onUpdatePrefs={updatePrefs}
+          onOpenPlugins={() => setSettingsOpen(true)}
+          onOpenAdmin={user.role === 'admin' ? () => setAdminOpen(true) : undefined}
+          onNotify={notify}
+          onClose={() => setWorkspaceSettingsOpen(false)}
+        />
+      )}
 
       {adminOpen && user.role === 'admin' && (
         <AdminPanel

@@ -206,4 +206,60 @@ describe('Shell & AuthGate responsive UI', () => {
     await screen.findByPlaceholderText(/Search items or run a command/i);
     expect(window.location.search).toBe('');
   });
+
+  it('opens Workspace Settings panel for font customizations and password change', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'alice',
+              role: 'user',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 2048,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/auth/password') {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await screen.findByText('Select or create an item');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace settings' }));
+    await screen.findByText('Settings & Customizations');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Serif (Editorial)' }));
+    expect(document.documentElement.style.getPropertyValue('--nc-editor-font-family')).toBe(
+      'var(--nc-font-serif)',
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('Current password'), {
+      target: { value: 'old-password-1' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('New password (min 8 chars)'), {
+      target: { value: 'new-password-2' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Confirm new password'), {
+      target: { value: 'new-password-2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Update Password' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/auth/password',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+  });
 });

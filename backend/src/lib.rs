@@ -27,6 +27,7 @@ pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
         .with_state(pool.clone());
 
     let protected_api = Router::new()
+        .route("/auth/password", post(routes::auth::change_password))
         .route("/users/lookup", get(routes::auth::lookup_users))
         .route(
             "/admin/users",

@@ -45,7 +45,11 @@
 
 :root {
   --nc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+  --nc-font-serif: Georgia, 'Times New Roman', serif !important;
   --nc-font-mono: 'Space Mono', ui-monospace, SFMono-Regular, monospace !important;
+  --nc-editor-font-family: var(--nc-font-sans);
+  --nc-editor-font-size: 15.5px;
+  --nc-note-max-w: 72ch;
   --nc-radius-sm: 5px !important;
   --nc-radius: 8px !important;
   --nc-radius-lg: 12px !important;
