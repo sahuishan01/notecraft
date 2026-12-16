@@ -338,4 +338,80 @@ describe('Shell & AuthGate responsive UI', () => {
       delete window.NoteCraftAndroid;
     }
   });
+
+  it('opens bottom-right quick create & action menu and creates new document types', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            id: 'db-created-1',
+            type: 'database',
+            title: 'Untitled Database',
+            parent_id: null,
+            owner_id: 'u1',
+            owner_username: 'admin',
+            access_role: 'owner',
+            properties: {},
+            content: {},
+            search_text: '',
+            sort_order: 0,
+            is_archived: false,
+            created_at: 1,
+            updated_at: 1,
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await screen.findByText('Select or create an item');
+
+    const fab = screen.getByRole('button', { name: 'Quick create and actions' });
+    fireEvent.click(fab);
+
+    const menu = screen.getByRole('menu', { name: 'Create and quick actions' });
+    expect(menu).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /New Note/i })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /New Whiteboard/i })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Today's Daily Note/i })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: /Export Workspace/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /New Database/i }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/items',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"database"'),
+        }),
+      ),
+    );
+    expect(screen.queryByRole('menu', { name: 'Create and quick actions' })).toBeNull();
+
+    // Opening again and pressing Escape closes the menu cleanly
+    fireEvent.click(fab);
+    expect(screen.getByRole('menu', { name: 'Create and quick actions' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: 'Create and quick actions' })).toBeNull();
+  });
 });

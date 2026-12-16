@@ -6,6 +6,7 @@ import { CommandPalette } from './CommandPalette';
 import { Icon } from './icons';
 import { PluginHost, type NotificationToast } from './pluginHost';
 import { PublicShareView } from './PublicShareView';
+import { QuickActionFab } from './QuickActionFab';
 import { SettingsPanel, type SettingsTab } from './SettingsPanel';
 import { ShareDialog } from './ShareDialog';
 import { DrawerDragTracker } from './swipe';
@@ -45,6 +46,7 @@ function AuthenticatedShell() {
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState(false);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [fabOpen, setFabOpen] = useState(false);
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
   const [loading, setLoading] = useState(true);
   const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
@@ -186,6 +188,7 @@ function AuthenticatedShell() {
         setLeftDrawerOpen(false);
         setRightDrawerOpen(false);
         setConfirmDeleteId(null);
+        setFabOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -194,6 +197,7 @@ function AuthenticatedShell() {
 
   const scopedHost = useMemo(() => host.createScopedHost('core-shell'), [host]);
   const itemTypes = host.getItemTypes();
+  const commands = host.getCommands();
   const leftPanels = host.getPanels('left');
   const rightPanels = host.getPanels('right');
   const rootItems = items.filter((i) => i.type !== 'record');
@@ -647,6 +651,26 @@ function AuthenticatedShell() {
             </div>
           )}
         </main>
+
+        <QuickActionFab
+          itemTypes={itemTypes}
+          commands={commands}
+          activeItem={activeItem}
+          host={scopedHost}
+          hasRightPanels={rightPanels.length > 0}
+          open={fabOpen}
+          onToggle={() => setFabOpen((v) => !v)}
+          onClose={() => setFabOpen(false)}
+          onCreateItem={handleCreateItem}
+          onOpenSearch={() => {
+            setFabOpen(false);
+            setPaletteOpen(true);
+          }}
+          onToggleRightDrawer={() => {
+            setFabOpen(false);
+            setRightDrawerOpen((v) => !v);
+          }}
+        />
       </div>
 
       {/* Right Context Drawer */}

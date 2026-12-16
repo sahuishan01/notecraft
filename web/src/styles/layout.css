@@ -143,6 +143,7 @@
 
 /* Main Workspace */
 .nc-workspace {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -547,7 +548,7 @@
 /* Toasts */
 .nc-toast-stack {
   position: fixed;
-  bottom: calc(16px + env(safe-area-inset-bottom));
+  bottom: calc(70px + env(safe-area-inset-bottom));
   right: 16px;
   left: 16px;
   display: flex;
@@ -1258,5 +1259,115 @@
   border-top: 1px solid var(--nc-border);
   font-family: var(--nc-font-mono);
   font-size: 11px;
+  color: var(--nc-text-muted);
+}
+
+/* Bottom-Right Quick Action Button & Multipurpose Menu */
+.nc-fab-wrap {
+  position: absolute;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.nc-fab-wrap--board {
+  bottom: calc(64px + env(safe-area-inset-bottom));
+}
+
+.nc-fab-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-accent);
+  color: var(--nc-accent-contrast);
+  box-shadow: var(--nc-shadow-lg);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: transform 160ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.nc-fab-btn:hover {
+  background: var(--nc-accent-hover);
+  transform: translateY(-1px);
+}
+
+.nc-fab-icon {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nc-fab-btn--open .nc-fab-icon {
+  transform: rotate(45deg);
+}
+
+.nc-fab-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  width: min(252px, calc(100vw - 32px));
+  max-height: min(65dvh, 420px);
+  overflow-y: auto;
+  background: var(--nc-surface);
+  border: 1px solid var(--nc-border-strong);
+  border-radius: var(--nc-radius-lg);
+  box-shadow: var(--nc-shadow-lg);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nc-fab-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nc-fab-group + .nc-fab-group {
+  padding-top: 6px;
+  border-top: 1px solid var(--nc-border);
+}
+
+.nc-fab-group-label {
+  padding: 2px 8px 4px;
+  font-family: var(--nc-font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--nc-text-muted);
+}
+
+.nc-fab-item {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border: none;
+  border-radius: var(--nc-radius-sm);
+  background: transparent;
+  color: var(--nc-text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nc-fab-item:hover {
+  background: var(--nc-accent-soft);
+}
+
+.nc-fab-shortcut {
+  margin-left: auto;
+  font-family: var(--nc-font-mono);
+  font-size: 10.5px;
   color: var(--nc-text-muted);
 }
