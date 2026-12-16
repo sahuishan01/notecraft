@@ -58,6 +58,8 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
   const [slashIndex, setSlashIndex] = useState(0);
 
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<(() => void) | null>(null);
+  const mountedRef = useRef(true);
   const titleRef = useRef(title);
   titleRef.current = title;
   const editorRef = useRef<Editor | null>(null);
@@ -83,7 +85,7 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
     json: Record<string, unknown>,
     plainText: string,
   ) => {
-    setSaving(true);
+    if (mountedRef.current) setSaving(true);
     try {
       await onChange({
         title: nextTitle || 'Untitled',
@@ -100,7 +102,7 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
         await host.items.setLinks(item.id, [], 'mentions');
       }
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -344,8 +346,12 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
 
       if (readOnly) return;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = setTimeout(() => {
+      pendingSaveRef.current = () => {
+        pendingSaveRef.current = null;
         void syncLinksAndSave(titleRef.current, json, text);
+      };
+      saveTimerRef.current = setTimeout(() => {
+        pendingSaveRef.current?.();
       }, 450);
     },
   });
@@ -362,18 +368,40 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
   }, [editor, item.id, item.content, item.search_text]);
 
   useEffect(() => {
+    mountedRef.current = true;
+    const flushPending = () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingSaveRef.current?.();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPending();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', flushPending);
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      mountedRef.current = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', flushPending);
+      flushPending();
     };
   }, []);
 
   const handleTitleChange = (next: string) => {
     setTitle(next);
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
+    pendingSaveRef.current = () => {
+      pendingSaveRef.current = null;
       const json = (editor?.getJSON() as Record<string, unknown>) ?? item.content;
       const text = editor?.getText() ?? item.search_text;
       void syncLinksAndSave(next, json, text);
+    };
+    saveTimerRef.current = setTimeout(() => {
+      pendingSaveRef.current?.();
     }, 450);
   };
 

@@ -11,6 +11,7 @@ import { SettingsPanel, type SettingsTab } from './SettingsPanel';
 import { ShareDialog } from './ShareDialog';
 import { DrawerDragTracker } from './swipe';
 import { useTheme, useWorkspacePreferences } from './theme';
+import { useAutoReloadOnWebUpdate } from './webUpdater';
 import { builtInPlugins } from '../plugins/registry';
 
 function getPublicShareToken(): string | null {
@@ -21,6 +22,8 @@ function getPublicShareToken(): string | null {
 }
 
 export function Shell() {
+  useAutoReloadOnWebUpdate();
+
   const publicToken = getPublicShareToken();
   if (publicToken) {
     return <PublicShareView token={publicToken} />;

@@ -6,6 +6,7 @@ vi.mock('@excalidraw/excalidraw', () => ({
 }));
 
 import { Shell } from './Shell';
+import { checkForWebUpdate, extractIndexAssetPath } from './webUpdater';
 
 describe('Shell & AuthGate responsive UI', () => {
   beforeEach(() => {
@@ -413,5 +414,30 @@ describe('Shell & AuthGate responsive UI', () => {
     expect(screen.getByRole('menu', { name: 'Create and quick actions' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: 'Create and quick actions' })).toBeNull();
+  });
+
+  it('detects new Web bundle hash changes while ignoring matching or failed fetches', async () => {
+    expect(
+      extractIndexAssetPath('<!doctype html><script type="module" src="/assets/index-NEW123.js"></script>'),
+    ).toBe('/assets/index-NEW123.js');
+
+    const sameFetch = vi.fn().mockResolvedValue(
+      new Response('<script type="module" src="/assets/index-OLD111.js"></script>', { status: 200 }),
+    );
+    expect(
+      await checkForWebUpdate({ currentSrc: '/assets/index-OLD111.js', fetchFn: sameFetch }),
+    ).toBe(false);
+
+    const newerFetch = vi.fn().mockResolvedValue(
+      new Response('<script type="module" src="/assets/index-NEW222.js"></script>', { status: 200 }),
+    );
+    expect(
+      await checkForWebUpdate({ currentSrc: '/assets/index-OLD111.js', fetchFn: newerFetch }),
+    ).toBe(true);
+
+    const errFetch = vi.fn().mockResolvedValue(new Response('', { status: 503 }));
+    expect(
+      await checkForWebUpdate({ currentSrc: '/assets/index-OLD111.js', fetchFn: errFetch }),
+    ).toBe(false);
   });
 });
