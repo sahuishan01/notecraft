@@ -30,13 +30,13 @@ fn build_fts_query(raw: &str) -> Option<String> {
     }
 }
 
-struct ItemAccess {
-    owner_id: Option<String>,
-    item_type: String,
-    access_role: String,
+pub(crate) struct ItemAccess {
+    pub(crate) owner_id: Option<String>,
+    pub(crate) item_type: String,
+    pub(crate) access_role: String,
 }
 
-async fn resolve_access_tx(
+pub(crate) async fn resolve_access_tx(
     tx: &mut Transaction<'_, Sqlite>,
     item_id: &str,
     user_id: &str,
@@ -347,6 +347,7 @@ pub async fn update_item(
 
 pub async fn delete_item(
     State(pool): State<SqlitePool>,
+    att_dir: Option<axum::extract::Extension<crate::routes::attachments::AttachmentsDir>>,
     user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
@@ -359,6 +360,12 @@ pub async fn delete_item(
             "only the owner can delete this item".into(),
         ));
     }
+
+    let attachment_paths = if let Some(axum::extract::Extension(ref dir)) = att_dir {
+        crate::routes::attachments::collect_item_attachment_paths(&mut tx, &dir.0, &id).await?
+    } else {
+        Vec::new()
+    };
 
     sqlx::query(
         "DELETE FROM items_fts WHERE item_id = ? OR item_id IN (SELECT id FROM items WHERE parent_id = ?)",
@@ -383,6 +390,7 @@ pub async fn delete_item(
     }
 
     tx.commit().await?;
+    crate::routes::attachments::remove_files_best_effort(attachment_paths).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

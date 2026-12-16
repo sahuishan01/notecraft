@@ -190,6 +190,7 @@ pub async fn update_user(
 
 pub async fn delete_user(
     State(pool): State<SqlitePool>,
+    att_dir: Option<axum::extract::Extension<crate::routes::attachments::AttachmentsDir>>,
     AdminUser(admin): AdminUser,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
@@ -218,6 +219,12 @@ pub async fn delete_user(
         }
     }
 
+    let attachment_paths = if let Some(axum::extract::Extension(ref dir)) = att_dir {
+        crate::routes::attachments::collect_user_attachment_paths(&mut tx, &dir.0, &id).await?
+    } else {
+        Vec::new()
+    };
+
     sqlx::query("DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE owner_id = ?)")
         .bind(&id)
         .execute(&mut *tx)
@@ -229,5 +236,6 @@ pub async fn delete_user(
         .await?;
 
     tx.commit().await?;
+    crate::routes::attachments::remove_files_best_effort(attachment_paths).await;
     Ok(StatusCode::NO_CONTENT)
 }

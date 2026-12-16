@@ -251,3 +251,43 @@ pub struct PublicSharedItemResponse {
     pub updated_at: i64,
     pub records: Vec<PublicSharedRecord>,
 }
+
+#[derive(Debug, Clone, FromRow)]
+pub struct AttachmentRow {
+    pub id: String,
+    pub owner_id: String,
+    pub item_id: Option<String>,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub storage_path: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AttachmentMeta {
+    pub id: String,
+    pub owner_id: String,
+    pub item_id: Option<String>,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub url: String,
+    pub created_at: i64,
+}
+
+impl From<AttachmentRow> for AttachmentMeta {
+    fn from(r: AttachmentRow) -> Self {
+        let url = format!("/api/v1/attachments/{}", r.id);
+        Self {
+            id: r.id,
+            owner_id: r.owner_id,
+            item_id: r.item_id,
+            filename: r.filename,
+            mime_type: r.mime_type,
+            size_bytes: r.size_bytes,
+            url,
+            created_at: r.created_at,
+        }
+    }
+}

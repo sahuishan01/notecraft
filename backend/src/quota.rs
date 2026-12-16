@@ -47,8 +47,12 @@ pub async fn recalculate_user_usage(
     owner_id: &str,
 ) -> Result<(), AppError> {
     sqlx::query(
-        "UPDATE users SET used_bytes = COALESCE((SELECT SUM(LENGTH(title) + LENGTH(properties_json) + LENGTH(content_json) + LENGTH(search_text)) FROM items WHERE owner_id = ?), 0) WHERE id = ?",
+        "UPDATE users SET used_bytes = \
+         COALESCE((SELECT SUM(LENGTH(title) + LENGTH(properties_json) + LENGTH(content_json) + LENGTH(search_text)) FROM items WHERE owner_id = ?), 0) + \
+         COALESCE((SELECT SUM(size_bytes) FROM attachments WHERE owner_id = ?), 0) \
+         WHERE id = ?",
     )
+    .bind(owner_id)
     .bind(owner_id)
     .bind(owner_id)
     .execute(&mut **tx)

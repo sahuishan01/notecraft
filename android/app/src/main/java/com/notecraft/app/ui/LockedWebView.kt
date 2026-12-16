@@ -1,15 +1,22 @@
 package com.notecraft.app.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.http.SslError
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -18,6 +25,9 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -112,6 +122,43 @@ fun LockedWebView(
     val latestOnOpenSettings by rememberUpdatedState(onOpenSettings)
     val latestOnLockApp by rememberUpdatedState(onLockApp)
     val latestRequireBiometric by rememberUpdatedState(config.requireBiometric)
+
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingAudioPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
+
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val callback = pendingFileCallback
+        pendingFileCallback = null
+        if (callback == null) return@rememberLauncherForActivityResult
+        if (result.resultCode != Activity.RESULT_OK) {
+            callback.onReceiveValue(null)
+            return@rememberLauncherForActivityResult
+        }
+        val data = result.data
+        val clip = data?.clipData
+        if (clip != null && clip.itemCount > 0) {
+            val uris = Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+            callback.onReceiveValue(uris)
+        } else {
+            callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, data))
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val req = pendingAudioPermissionRequest
+        pendingAudioPermissionRequest = null
+        if (req == null) return@rememberLauncherForActivityResult
+        if (granted) {
+            req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        } else {
+            req.deny()
+            blockedNotice = "Microphone permission is needed to record voice memos."
+        }
+    }
 
     LaunchedEffect(config, retryNonce) {
         checkOutcome = null
@@ -435,6 +482,62 @@ fun LockedWebView(
                                             .setOnCancelListener { result.cancel() }
                                             .show()
                                         return true
+                                    }
+
+                                    override fun onShowFileChooser(
+                                        webView: WebView,
+                                        filePathCallback: ValueCallback<Array<Uri>>,
+                                        fileChooserParams: FileChooserParams,
+                                    ): Boolean {
+                                        pendingFileCallback?.onReceiveValue(null)
+                                        pendingFileCallback = filePathCallback
+                                        val intent = try {
+                                            fileChooserParams.createIntent()
+                                        } catch (_: Exception) {
+                                            Intent(Intent.ACTION_GET_CONTENT).apply {
+                                                addCategory(Intent.CATEGORY_OPENABLE)
+                                                type = "*/*"
+                                            }
+                                        }
+                                        return try {
+                                            fileChooserLauncher.launch(intent)
+                                            true
+                                        } catch (_: Exception) {
+                                            pendingFileCallback = null
+                                            filePathCallback.onReceiveValue(null)
+                                            blockedNotice = "No file picker available on this device."
+                                            false
+                                        }
+                                    }
+
+                                    override fun onPermissionRequest(request: PermissionRequest) {
+                                        val originUrl = request.origin?.toString() ?: ""
+                                        if (!TlsPinVerifier.isSameOriginUrl(originUrl, config.serverUrl)) {
+                                            request.deny()
+                                            return
+                                        }
+                                        val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                                        if (!wantsAudio) {
+                                            request.deny()
+                                            return
+                                        }
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            ctx,
+                                            Manifest.permission.RECORD_AUDIO,
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMic) {
+                                            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                                        } else {
+                                            pendingAudioPermissionRequest?.deny()
+                                            pendingAudioPermissionRequest = request
+                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
+
+                                    override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                                        if (pendingAudioPermissionRequest == request) {
+                                            pendingAudioPermissionRequest = null
+                                        }
                                     }
                                 }
 

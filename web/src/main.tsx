@@ -2,6 +2,7 @@ import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/tokens.css';
 import './styles/layout.css';
+import 'katex/dist/katex.min.css';
 import { Shell } from './core/Shell';
 
 interface ErrorBoundaryState {

@@ -497,3 +497,225 @@ async fn self_service_password_change_validates_current_and_keeps_active_session
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn attachments_quotas_range_xss_and_public_share_isolation() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "notecraft-att-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let pool = init_pool("sqlite::memory:").await.unwrap();
+    let app = notecraft_server::build_router_with_attachments(pool, None, temp_dir.clone());
+
+    // Admin registers, then creates low-quota alice (1024 bytes) & bob
+    let (status, _, admin_c) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "username": "admin", "password": "admin-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let admin_c = admin_c.unwrap();
+
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/admin/users",
+        Some(&admin_c),
+        Some(json!({ "username": "alice", "password": "alice-password-1", "quota_bytes": 1024 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/admin/users",
+        Some(&admin_c),
+        Some(json!({ "username": "bob", "password": "bob-password-1", "quota_bytes": 10240 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, _, alice_c) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "alice", "password": "alice-password-1" })),
+    )
+    .await;
+    let alice_c = alice_c.unwrap();
+
+    let (_, _, bob_c) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({ "username": "bob", "password": "bob-password-1" })),
+    )
+    .await;
+    let bob_c = bob_c.unwrap();
+
+    // Alice creates a note and uploads two attachments
+    let (status, note_a, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&alice_c),
+        Some(json!({ "type": "note", "title": "Note A" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let note_a_id = note_a["id"].as_str().unwrap().to_string();
+
+    let (status, note_b, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&alice_c),
+        Some(json!({ "type": "note", "title": "Note B" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let note_b_id = note_b["id"].as_str().unwrap().to_string();
+
+    // Exceeding quota via binary attachment fails cleanly with 413
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/attachments")
+        .header(COOKIE, &alice_c)
+        .header("content-type", "image/png")
+        .header("x-file-name", "huge.png")
+        .header("x-item-id", &note_a_id)
+        .body(Body::from(vec![7_u8; 1500]))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Valid upload under quota succeeds
+    let payload_a = b"PNGDATA-0123456789".to_vec();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/attachments")
+        .header(COOKIE, &alice_c)
+        .header("content-type", "image/png")
+        .header("x-file-name", "diagram%201.png")
+        .header("x-item-id", &note_a_id)
+        .body(Body::from(payload_a.clone()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let att_a: Value = serde_json::from_slice(&bytes).unwrap();
+    let att_a_id = att_a["id"].as_str().unwrap().to_string();
+    assert_eq!(att_a["filename"], "diagram 1.png");
+    assert_eq!(att_a["size_bytes"], payload_a.len() as i64);
+
+    // Upload unsafe SVG into Note B and verify forced download + CSP sandbox
+    let svg_payload = b"<svg onload=\"alert(1)\"></svg>".to_vec();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/attachments")
+        .header(COOKIE, &alice_c)
+        .header("content-type", "image/svg+xml")
+        .header("x-file-name", "evil.svg")
+        .header("x-item-id", &note_b_id)
+        .body(Body::from(svg_payload.clone()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let att_b: Value = serde_json::from_slice(&bytes).unwrap();
+    let att_b_id = att_b["id"].as_str().unwrap().to_string();
+
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/attachments/{att_b_id}"))
+        .header(COOKIE, &alice_c)
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let disp = resp.headers().get("content-disposition").unwrap().to_str().unwrap();
+    assert!(disp.starts_with("attachment;"));
+    assert_eq!(
+        resp.headers().get("x-content-type-options").unwrap().to_str().unwrap(),
+        "nosniff"
+    );
+    assert!(resp.headers().get("content-security-policy").is_some());
+
+    // HTTP Range request (bytes=0-6) works cleanly for media/audio streaming
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/attachments/{att_a_id}"))
+        .header(COOKIE, &alice_c)
+        .header("range", "bytes=0-6")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+    let range_hdr = resp.headers().get("content-range").unwrap().to_str().unwrap().to_string();
+    assert_eq!(range_hdr, format!("bytes 0-6/{}", payload_a.len()));
+    let slice = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(slice.as_ref(), b"PNGDATA");
+
+    // Unauthorized Bob is blocked from reading/deleting Alice's attachment
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/attachments/{att_a_id}"))
+        .header(COOKIE, &bob_c)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // Public share route safety: Note A token can fetch Note A's attachment, NEVER Note B's
+    let (status, share, _) = send_req(
+        &app,
+        "POST",
+        &format!("/api/v1/items/{note_a_id}/public-share"),
+        Some(&alice_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pub_token = share["token"].as_str().unwrap().to_string();
+
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/public/items/{pub_token}/attachments/{att_a_id}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body_bytes.as_ref(), payload_a.as_slice());
+
+    // Note B's attachment must return 404 through Note A's public token!
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/public/items/{pub_token}/attachments/{att_b_id}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    // Deleting Note A removes Attachment A on disk and frees Alice's quota
+    let (status, _, _) = send_req(
+        &app,
+        "DELETE",
+        &format!("/api/v1/items/{note_a_id}"),
+        Some(&alice_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, me_alice, _) = send_req(&app, "GET", "/api/v1/auth/me", Some(&alice_c), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let used_after_delete = me_alice["user"]["used_bytes"].as_i64().unwrap();
+    assert!(used_after_delete < 200);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

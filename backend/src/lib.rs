@@ -4,14 +4,24 @@ pub mod models;
 pub mod quota;
 pub mod routes;
 
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{delete, get, post, put};
-use axum::Router;
+use axum::{Extension, Router};
+use routes::attachments::{default_attachments_dir, AttachmentsDir, MAX_ATTACHMENT_BYTES};
 use sqlx::SqlitePool;
 use std::path::PathBuf;
 use tower_http::services::{ServeDir, ServeFile};
 
 pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
+    build_router_with_attachments(pool, static_dir, default_attachments_dir())
+}
+
+pub fn build_router_with_attachments(
+    pool: SqlitePool,
+    static_dir: Option<&str>,
+    attachments_dir: PathBuf,
+) -> Router {
     let public_api = Router::new()
         .route("/health", get(routes::health::health))
         .route("/auth/me", get(routes::auth::me))
@@ -22,9 +32,17 @@ pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
             "/public/items/{token}",
             get(routes::items::get_public_shared_item),
         )
+        .route(
+            "/public/items/{token}/attachments/{id}",
+            get(routes::attachments::get_public_shared_attachment),
+        )
         .route("/app/update", get(routes::updates::check_update))
         .route("/app/update/download", get(routes::updates::download_update))
         .with_state(pool.clone());
+
+    let attachment_upload = Router::new()
+        .route("/attachments", post(routes::attachments::upload_attachment))
+        .layer(DefaultBodyLimit::max(MAX_ATTACHMENT_BYTES));
 
     let protected_api = Router::new()
         .route("/auth/password", post(routes::auth::change_password))
@@ -53,6 +71,10 @@ pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
                 .patch(routes::items::update_item)
                 .delete(routes::items::delete_item),
         )
+        .route(
+            "/items/{id}/attachments",
+            get(routes::attachments::list_item_attachments),
+        )
         .route("/items/{id}/links", put(routes::items::set_links))
         .route("/items/{id}/backlinks", get(routes::items::get_backlinks))
         .route(
@@ -69,6 +91,12 @@ pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
                 .post(routes::items::create_or_rotate_public_share)
                 .delete(routes::items::delete_public_share),
         )
+        .merge(attachment_upload)
+        .route(
+            "/attachments/{id}",
+            get(routes::attachments::get_attachment)
+                .delete(routes::attachments::delete_attachment),
+        )
         .route("/plugins", get(routes::plugins::list_plugins))
         .route("/plugins/{id}", put(routes::plugins::upsert_plugin))
         .route(
@@ -81,7 +109,9 @@ pub fn build_router(pool: SqlitePool, static_dir: Option<&str>) -> Router {
         ))
         .with_state(pool);
 
-    let router = Router::new().nest("/api/v1", public_api.merge(protected_api));
+    let router = Router::new()
+        .nest("/api/v1", public_api.merge(protected_api))
+        .layer(Extension(AttachmentsDir(attachments_dir)));
 
     if let Some(dir) = static_dir {
         let index = PathBuf::from(dir).join("index.html");

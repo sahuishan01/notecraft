@@ -1,6 +1,7 @@
 import type { PluginDefinition } from '../../sdk';
 import { manifest } from './manifest';
 import { NoteEditor } from './NoteEditor';
+import { OutlinePanel } from './OutlinePanel';
 
 export const pluginNotes: PluginDefinition = {
   manifest,
@@ -15,6 +16,13 @@ export const pluginNotes: PluginDefinition = {
         content: [{ type: 'paragraph' }],
       },
       Editor: NoteEditor,
+    });
+
+    host.registerPanel({
+      id: 'outline',
+      title: 'Outline',
+      position: 'right',
+      Component: OutlinePanel,
     });
 
     host.registerCommand({
