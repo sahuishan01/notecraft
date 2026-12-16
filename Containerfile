@@ -23,6 +23,7 @@ COPY --from=web-builder /app/web/dist /app/web/dist
 USER 1000:1000
 ENV BIND_ADDR=0.0.0.0:8150
 ENV DATABASE_URL=sqlite:///data/notecraft.db?mode=rwc
+ENV ATTACHMENTS_DIR=/data/attachments
 ENV STATIC_DIR=/app/web/dist
 EXPOSE 8150
 CMD ["/app/notecraft-server"]

@@ -12,4 +12,6 @@ services:
     environment:
       BIND_ADDR: "0.0.0.0:8150"
       DATABASE_URL: "sqlite:///data/notecraft.db?mode=rwc"
+      ATTACHMENTS_DIR: "/data/attachments"
       STATIC_DIR: "/app/web/dist"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
