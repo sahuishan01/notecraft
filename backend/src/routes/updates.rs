@@ -10,8 +10,41 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 use std::env;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 const CACHE_TTL_MS: i64 = 5 * 60 * 1000;
+static GITHUB_API_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static APK_STREAM_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn get_github_api_client() -> Result<&'static reqwest::Client, AppError> {
+    if let Some(c) = GITHUB_API_CLIENT.get() {
+        return Ok(c);
+    }
+    let built = reqwest::Client::builder()
+        .user_agent("NoteCraft-Server/0.1")
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| AppError::BadRequest(format!("http client init failed: {e}")))?;
+    Ok(GITHUB_API_CLIENT.get_or_init(|| built))
+}
+
+fn get_apk_stream_client() -> Result<&'static reqwest::Client, AppError> {
+    if let Some(c) = APK_STREAM_CLIENT.get() {
+        return Ok(c);
+    }
+    let built = reqwest::Client::builder()
+        .user_agent("NoteCraft-Server/0.1")
+        .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| AppError::BadRequest(format!("http client init failed: {e}")))?;
+    Ok(APK_STREAM_CLIENT.get_or_init(|| built))
+}
 
 #[derive(Debug, Clone, FromRow)]
 struct UpdateConfigRow {
@@ -165,10 +198,7 @@ async fn fetch_latest_github_release(
         return Err(AppError::BadRequest("invalid github_repo format".into()));
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("NoteCraft-Server/0.1")
-        .build()
-        .map_err(|e| AppError::BadRequest(format!("http client init failed: {e}")))?;
+    let client = get_github_api_client()?;
 
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
     let resp = client
@@ -240,22 +270,37 @@ async fn resolve_github_cached(
     cfg: &AppUpdateConfig,
 ) -> Result<Option<CachedGithubRelease>, AppError> {
     let now = Utc::now().timestamp_millis();
-    if !row.cached_json.is_empty() && row.cached_at + CACHE_TTL_MS > now {
-        if let Ok(parsed) = serde_json::from_str::<CachedGithubRelease>(&row.cached_json) {
-            return Ok(Some(parsed));
+    let cached = if !row.cached_json.is_empty() {
+        serde_json::from_str::<CachedGithubRelease>(&row.cached_json).ok()
+    } else {
+        None
+    };
+
+    if let Some(ref rel) = cached {
+        if row.cached_at + CACHE_TTL_MS > now {
+            return Ok(Some(rel.clone()));
         }
     }
 
-    let fetched = fetch_latest_github_release(&cfg.github_repo, &cfg.tag_prefix).await?;
-    if let Some(ref rel) = fetched {
-        let json = serde_json::to_string(rel)?;
-        sqlx::query("UPDATE app_update_config SET cached_json = ?, cached_at = ? WHERE id = 1")
-            .bind(&json)
-            .bind(now)
-            .execute(pool)
-            .await?;
+    match fetch_latest_github_release(&cfg.github_repo, &cfg.tag_prefix).await {
+        Ok(Some(rel)) => {
+            let json = serde_json::to_string(&rel)?;
+            sqlx::query("UPDATE app_update_config SET cached_json = ?, cached_at = ? WHERE id = 1")
+                .bind(&json)
+                .bind(now)
+                .execute(pool)
+                .await?;
+            Ok(Some(rel))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => {
+            if let Some(stale) = cached {
+                Ok(Some(stale))
+            } else {
+                Err(err)
+            }
+        }
     }
-    Ok(fetched)
 }
 
 pub async fn check_update(
@@ -339,10 +384,7 @@ pub async fn download_update(State(pool): State<SqlitePool>) -> Result<Response,
         ));
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("NoteCraft-Server/0.1")
-        .build()
-        .map_err(|e| AppError::BadRequest(format!("http client init failed: {e}")))?;
+    let client = get_apk_stream_client()?;
 
     let upstream = client
         .get(&apk_url)

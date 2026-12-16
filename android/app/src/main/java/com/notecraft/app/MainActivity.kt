@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,6 +55,7 @@ class MainActivity : FragmentActivity() {
     private var authError by mutableStateOf<String?>(null)
     private var tamperWarning by mutableStateOf<String?>(null)
     private var pendingShortcutAction by mutableStateOf<String?>(null)
+    private var settingsReturnNonce by mutableIntStateOf(0)
 
     private var sameProcessUnlocked = false
     private var biometricInFlight = false
@@ -179,6 +181,7 @@ class MainActivity : FragmentActivity() {
                                     config = activeConfig,
                                     pendingAction = pendingShortcutAction,
                                     allowBackHandler = !editingSettings,
+                                    updateCheckNonce = settingsReturnNonce,
                                     onActionConsumed = { pendingShortcutAction = null },
                                     onOpenSettings = { editingSettings = true },
                                     onLockApp = {
@@ -195,9 +198,13 @@ class MainActivity : FragmentActivity() {
                                         config = next
                                         SecurityGuard.applyScreenProtection(this@MainActivity, next.flagSecure)
                                         editingSettings = false
+                                        settingsReturnNonce++
                                         markUnlockedSession(next)
                                     },
-                                    onCancel = { editingSettings = false },
+                                    onCancel = {
+                                        editingSettings = false
+                                        settingsReturnNonce++
+                                    },
                                 )
                             }
                         }

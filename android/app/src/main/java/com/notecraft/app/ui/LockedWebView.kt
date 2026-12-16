@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -60,7 +61,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -100,6 +105,7 @@ fun LockedWebView(
     config: VaultConfig,
     pendingAction: String? = null,
     allowBackHandler: Boolean = true,
+    updateCheckNonce: Int = 0,
     onActionConsumed: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
@@ -112,6 +118,10 @@ fun LockedWebView(
     var initialPageLoaded by remember(config, retryNonce) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var dismissedVersionCode by remember { mutableStateOf<Long?>(null) }
+    var lastUpdateCheckElapsed by remember { mutableLongStateOf(0L) }
+    var resumeUpdateNonce by remember { mutableIntStateOf(0) }
+    var prevSettingsNonce by remember { mutableIntStateOf(updateCheckNonce) }
     var updating by remember { mutableStateOf(false) }
     var updateError by remember { mutableStateOf<String?>(null) }
     var downloadBytes by remember { mutableLongStateOf(0L) }
@@ -170,12 +180,46 @@ fun LockedWebView(
         }
         checkOutcome = outcome
         if (outcome is PinVerifyOutcome.Verified) {
+            lastUpdateCheckElapsed = SystemClock.elapsedRealtime()
             val found = withContext(Dispatchers.IO) {
                 AppUpdater.checkForUpdate(config.serverUrl, config.spkiPin)
             }
-            if (found?.updateAvailable == true) {
+            if (found?.updateAvailable == true && found.latestVersionCode != dismissedVersionCode) {
                 updateInfo = found
             }
+        }
+    }
+
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        if (lifecycleOwner == null) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                checkOutcome is PinVerifyOutcome.Verified &&
+                SystemClock.elapsedRealtime() - lastUpdateCheckElapsed >= 10 * 60_000L
+            ) {
+                resumeUpdateNonce++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(resumeUpdateNonce, updateCheckNonce) {
+        if (resumeUpdateNonce == 0 && updateCheckNonce == prevSettingsNonce) return@LaunchedEffect
+        if (checkOutcome !is PinVerifyOutcome.Verified) return@LaunchedEffect
+        if (updateCheckNonce != prevSettingsNonce) {
+            prevSettingsNonce = updateCheckNonce
+            dismissedVersionCode = null
+        }
+        lastUpdateCheckElapsed = SystemClock.elapsedRealtime()
+        val found = withContext(Dispatchers.IO) {
+            AppUpdater.checkForUpdate(config.serverUrl, config.spkiPin)
+        }
+        if (found?.updateAvailable == true && found.latestVersionCode != dismissedVersionCode) {
+            updateInfo = found
         }
     }
 
@@ -833,7 +877,10 @@ fun LockedWebView(
                         }
                         if (!info.mandatory && !updating) {
                             OutlinedButton(
-                                onClick = { updateInfo = null },
+                                onClick = {
+                                    dismissedVersionCode = info.latestVersionCode
+                                    updateInfo = null
+                                },
                             ) {
                                 Text("Later", color = Color(0xFFE8E6DF))
                             }
