@@ -146,8 +146,8 @@ private fun WidgetLivePreview(
     if (kind == WidgetKind.SINGLE_ACTION) {
         val action = clean.actions.firstOrNull() ?: ShortcutActions.ACTION_NEW_NOTE
         val option = WidgetActionCatalog.optionFor(action)
-        val isAccent = clean.highlightFirstAction
-        val ink = if (isAccent) EditorContrast else EditorText
+        val isAccentBadge = clean.highlightFirstAction
+        val iconTint = if (isAccentBadge) EditorContrast else EditorAccent
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -159,23 +159,31 @@ private fun WidgetLivePreview(
             Column(
                 modifier = Modifier
                     .size(78.dp)
-                    .background(if (isAccent) EditorAccent else pillBg, RoundedCornerShape(14.dp))
-                    .border(1.dp, if (isAccent) EditorAccent else cardBorder, RoundedCornerShape(14.dp))
+                    .background(cardBg, RoundedCornerShape(18.dp))
+                    .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                     .padding(6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Image(
-                    painter = painterResource(drawableForAction(action)),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(ink),
-                    modifier = Modifier.size(24.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(if (isAccentBadge) EditorAccent else pillBg, RoundedCornerShape(10.dp))
+                        .border(1.dp, if (isAccentBadge) EditorAccent else cardBorder, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(drawableForAction(action)),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(iconTint),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
                 if (clean.showLabels) {
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = option?.shortLabel ?: action,
-                        color = ink,
+                        color = EditorText,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -537,7 +545,7 @@ fun WidgetCustomizerEditor(
                 draft = draft.copy(showLabels = it)
             }
             WidgetToggleRow(
-                if (kind == WidgetKind.SINGLE_ACTION) "Use Sage Accent Tile" else "Highlight First Action",
+                if (kind == WidgetKind.SINGLE_ACTION) "Accent Icon Badge" else "Highlight First Action",
                 draft.highlightFirstAction,
             ) {
                 draft = draft.copy(highlightFirstAction = it)

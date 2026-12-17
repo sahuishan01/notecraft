@@ -15,6 +15,7 @@ import com.notecraft.app.shortcuts.ShortcutActions
 
 private const val COLOR_INK_DARK = 0xFF16201B.toInt()
 private const val COLOR_INK_LIGHT = 0xFFE8E6DF.toInt()
+private const val COLOR_INK_SAGE = 0xFF84AC97.toInt()
 
 object WidgetRenderer {
     private val rowIds = intArrayOf(
@@ -109,18 +110,19 @@ object WidgetRenderer {
     ): RemoteViews {
         val action = config.actions.firstOrNull() ?: ShortcutActions.ACTION_NEW_NOTE
         val option = WidgetActionCatalog.optionFor(action)
-        val isAccent = config.highlightFirstAction
-        val inkColor = if (isAccent) COLOR_INK_DARK else COLOR_INK_LIGHT
-        val bgRes = if (isAccent) R.drawable.widget_accent_bg else pillBgRes(config.themeStyle)
+        val isAccentBadge = config.highlightFirstAction
+        val iconColor = if (isAccentBadge) COLOR_INK_DARK else COLOR_INK_SAGE
+        val badgeBgRes = if (isAccentBadge) R.drawable.widget_accent_bg else pillBgRes(config.themeStyle)
 
         return RemoteViews(context.packageName, R.layout.widget_single_action).apply {
-            setInt(R.id.widget_single_root, "setBackgroundResource", bgRes)
+            setInt(R.id.widget_single_root, "setBackgroundResource", containerBgRes(config.themeStyle))
+            setInt(R.id.widget_single_badge, "setBackgroundResource", badgeBgRes)
             setImageViewResource(R.id.widget_single_icon, iconResForAction(action))
-            setInt(R.id.widget_single_icon, "setColorFilter", inkColor)
+            setInt(R.id.widget_single_icon, "setColorFilter", iconColor)
             setContentDescription(R.id.widget_single_icon, option?.label ?: action)
             setViewVisibility(R.id.widget_single_label, if (config.showLabels) View.VISIBLE else View.GONE)
             setTextViewText(R.id.widget_single_label, option?.shortLabel ?: action)
-            setTextColor(R.id.widget_single_label, inkColor)
+            setTextColor(R.id.widget_single_label, COLOR_INK_LIGHT)
             setOnClickPendingIntent(
                 R.id.widget_single_root,
                 pendingShortcut(context, action, appWidgetId * 32),
