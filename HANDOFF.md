@@ -8,7 +8,9 @@ Last updated: 2026-12-17
   - `notecraft.service`: serves `backend/target/release/notecraft-server` and `web/dist` on `127.0.0.1:8150`
   - `caddy.service`: reverse proxy + TLS termination
   - `github-runner@notecraft.service`: self-hosted Actions runner (`heaven` label) for Android CI & signed releases
-- **Latest Android Release**: Tag `android-v0.3.6` (`VersionCode: 15`), signed APK + AAB + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via live OTA (`/api/v1/app/update`).
+- **Latest Releases**:
+  - **Android**: Tag `android-v0.3.7` (`VersionCode: 16`), signed `notecraft-0.3.7-release.apk` (2.49 MiB) + `notecraft-0.3.7-release.aab` (4.81 MiB) + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via `/api/v1/app/update`.
+  - **Windows Desktop**: Tag `desktop-v0.1.0` (`VersionCode: 100`), Pure Win32 portable binary `notecraft-desktop-0.1.0-x86_64-pc-windows-msvc.exe` (367.00 KiB) + per-user Inno Setup installer `notecraft-desktop-setup-0.1.0.exe` (2.14 MiB) + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via `/api/v1/app/update?platform=windows`.
 
 ## Implemented Scope
 - **Baseline Platform & Plugins**: Auth (`Argon2id` + `HttpOnly` sessions), multi-user quotas (500 MiB default), user/anonymous read-only sharing, Admin Panel, `plugin-whiteboard`, `plugin-database`, `plugin-backlinks`, `plugin-daily-notes`, `plugin-search`, `plugin-export`.
@@ -16,10 +18,14 @@ Last updated: 2026-12-17
   - Quota-accounted `/api/v1/attachments` service (`005_attachments.sql`, HTTP `Range` support, SVG/HTML attachment sandboxing, disk cleanup on item/user deletion, isolated `/api/v1/public/items/{token}/attachments/{id}`).
   - TipTap extensions in `web/src/plugins/plugin-notes/`: Slash command `/` menu, Callouts (`note`/`tip`/`warning`/`danger`), Toggle collapsible sections, KaTeX Inline & Block Math, lazy-loaded Mermaid diagrams, Image/PDF/File/Audio attachment blocks + `MediaRecorder` voice capture, live Outline & Word Count right-sidebar panel, and Markdown export/import round-tripping in `plugin-export`.
   - Android WebView support in `LockedWebView.kt` + `AndroidManifest.xml` (`onShowFileChooser` + same-origin `RECORD_AUDIO` / `onPermissionRequest`), customizable 2x2+ widgets + transparent icon-only 1x1 Single Quick Action widget (`WidgetConfigActivity`, `WidgetCustomization`, per-widget layout/theme/actions), and warm/cold shortcut routing (`ShortcutActions`).
-- **Organization — Workspaces, Infinite Folders, Daily Auto-Grouping & Tagging (Complete)**:
+- **Workspace Locks & Pure Win32 Windows Desktop Companion (Complete)**:
+  - Server-side per-workspace Argon2id password locks (`backend/migrations/006_workspace_locks.sql`, `backend/src/routes/workspaces.rs`), HTTP `423 Locked` enforcement & child hiding across `/items*`, `/attachments*`, and `/public/items/*`, session-scoped `X-Client-Mode: desktop` bearer token handoff, owner account login password recovery fallback on `PUT`/`DELETE .../lock` and `POST .../unlock` (`recovery: true`), and `?platform=windows` OTA routing in `backend/src/routes/updates.rs`.
+  - Web UI workspace lock management (`OrganizeModal.tsx`), unlock/recovery & relock flow (`FolderView.tsx`), and locked workspace badges / Relock All bar (`Shell.tsx`).
+  - Ultra-minimal Pure Win32 + WinHTTP Windows desktop companion (`desktop/`): system tray & balloon notifications, customizable floating Desktop Widget, Always-on-Top Sticky Pads (`EditablePlain` two-way TipTap sync + safe `ReadOnlyRichPreview` with `"Open in Browser"` for rich blocks + immediate memory wipe on lock/relock), DPAPI credential vault (`%LOCALAPPDATA%\NoteCraft\vault.dpapi`), synced `HKCU\...\Run` boot autostart, per-user Inno Setup installer (`desktop/installer/notecraft-setup.iss`), and SHA-256 verified Windows OTA (`desktop-v*` via `.github/workflows/windows-desktop-release.yml`).
   - Removed the left-sidebar create grid in favor of the bottom-right `QuickActionFab`, empty-state actions, and per-folder/workspace actions.
   - Added top-level `workspace` containers, infinite nested `folder` trees, drag-and-drop reparenting, `Organize & Tag` modal (`OrganizeModal.tsx`), `FolderView.tsx` main-pane overview, `[Folders | Tags]` sidebar grouping, live `#nested/tag` extraction in `plugin-notes`, `#tag` search in `plugin-search`, and automatic `Daily Notes / YYYY-MM` folder + `#daily` grouping in `plugin-daily-notes`.
   - Hardened backend `PATCH /api/v1/items/{id}` (`parent_id: null` unparenting, target write authorization, cycle guard) and safe non-`record` child promotion on `DELETE /api/v1/items/{id}`.
+- **Organization — Workspaces, Infinite Folders, Daily Auto-Grouping & Tagging (Complete)**:
 
 ## Docs Map
 - [README.md](README.md) — overview, plugin list, env vars, and quick start
