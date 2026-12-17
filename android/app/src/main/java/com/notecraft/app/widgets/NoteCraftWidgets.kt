@@ -23,9 +23,10 @@ object WidgetRenderer {
         R.id.widget_row_2,
     )
 
-    private val rowGapIds = intArrayOf(
-        R.id.widget_row_gap_0,
-        R.id.widget_row_gap_1,
+    private val cellIds = arrayOf(
+        intArrayOf(R.id.widget_cell_r0_c0, R.id.widget_cell_r0_c1, R.id.widget_cell_r0_c2),
+        intArrayOf(R.id.widget_cell_r1_c0, R.id.widget_cell_r1_c1, R.id.widget_cell_r1_c2),
+        intArrayOf(R.id.widget_cell_r2_c0, R.id.widget_cell_r2_c1, R.id.widget_cell_r2_c2),
     )
 
     private val slotIds = arrayOf(
@@ -44,12 +45,6 @@ object WidgetRenderer {
         intArrayOf(R.id.widget_label_r0_c0, R.id.widget_label_r0_c1, R.id.widget_label_r0_c2),
         intArrayOf(R.id.widget_label_r1_c0, R.id.widget_label_r1_c1, R.id.widget_label_r1_c2),
         intArrayOf(R.id.widget_label_r2_c0, R.id.widget_label_r2_c1, R.id.widget_label_r2_c2),
-    )
-
-    private val colGapIds = arrayOf(
-        intArrayOf(R.id.widget_gap_r0_0, R.id.widget_gap_r0_1),
-        intArrayOf(R.id.widget_gap_r1_0, R.id.widget_gap_r1_1),
-        intArrayOf(R.id.widget_gap_r2_0, R.id.widget_gap_r2_1),
     )
 
     private fun pendingShortcut(
@@ -107,6 +102,32 @@ object WidgetRenderer {
         WidgetThemeStyle.MINIMAL_OUTLINE -> R.drawable.widget_pill_minimal_bg
     }
 
+    private fun buildSingleActionRemoteViews(
+        context: Context,
+        appWidgetId: Int,
+        config: WidgetCustomization,
+    ): RemoteViews {
+        val action = config.actions.firstOrNull() ?: ShortcutActions.ACTION_NEW_NOTE
+        val option = WidgetActionCatalog.optionFor(action)
+        val isAccent = config.highlightFirstAction
+        val inkColor = if (isAccent) COLOR_INK_DARK else COLOR_INK_LIGHT
+        val bgRes = if (isAccent) R.drawable.widget_accent_bg else pillBgRes(config.themeStyle)
+
+        return RemoteViews(context.packageName, R.layout.widget_single_action).apply {
+            setInt(R.id.widget_single_root, "setBackgroundResource", bgRes)
+            setImageViewResource(R.id.widget_single_icon, iconResForAction(action))
+            setInt(R.id.widget_single_icon, "setColorFilter", inkColor)
+            setContentDescription(R.id.widget_single_icon, option?.label ?: action)
+            setViewVisibility(R.id.widget_single_label, if (config.showLabels) View.VISIBLE else View.GONE)
+            setTextViewText(R.id.widget_single_label, option?.shortLabel ?: action)
+            setTextColor(R.id.widget_single_label, inkColor)
+            setOnClickPendingIntent(
+                R.id.widget_single_root,
+                pendingShortcut(context, action, appWidgetId * 32),
+            )
+        }
+    }
+
     fun buildRemoteViews(
         context: Context,
         appWidgetId: Int,
@@ -115,9 +136,14 @@ object WidgetRenderer {
     ): RemoteViews {
         val store = WidgetConfigStore(context)
         val config = store.loadForWidget(appWidgetId, kind).normalized()
+        if (kind == WidgetKind.SINGLE_ACTION) {
+            return buildSingleActionRemoteViews(context, appWidgetId, config)
+        }
+
         val layoutRes = when (kind) {
             WidgetKind.QUICK_BAR -> R.layout.widget_quick_actions
             WidgetKind.COMPACT -> R.layout.widget_mini_note
+            WidgetKind.SINGLE_ACTION -> R.layout.widget_single_action
         }
         val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 140)
             ?.takeIf { it > 0 } ?: if (kind == WidgetKind.QUICK_BAR) 250 else 120
@@ -152,21 +178,15 @@ object WidgetRenderer {
             val rowActions = rows.getOrNull(r)
             val rowVisible = !rowActions.isNullOrEmpty()
             views.setViewVisibility(rowIds[r], if (rowVisible) View.VISIBLE else View.GONE)
-            if (r > 0) {
-                views.setViewVisibility(rowGapIds[r - 1], if (rowVisible) View.VISIBLE else View.GONE)
-            }
             for (c in 0 until 3) {
                 val action = rowActions?.getOrNull(c)
                 if (action == null) {
-                    views.setViewVisibility(slotIds[r][c], View.GONE)
-                    if (c > 0) {
-                        views.setViewVisibility(colGapIds[r][c - 1], View.GONE)
-                    }
+                    views.setViewVisibility(cellIds[r][c], View.GONE)
                     continue
                 }
                 val isPrimary = flatIndex == 0 && config.highlightFirstAction
                 val option = WidgetActionCatalog.optionFor(action)
-                val labelText = if (minWidthDp < 190 && (rowActions.size >= 2)) {
+                val labelText = if (minWidthDp < 190 && rowActions.size >= 2) {
                     option?.shortLabel ?: action
                 } else {
                     option?.label ?: action
@@ -174,10 +194,7 @@ object WidgetRenderer {
                 val iconColor = if (isPrimary) COLOR_INK_DARK else COLOR_INK_LIGHT
                 val slotBg = if (isPrimary) R.drawable.widget_accent_bg else pillBg
 
-                views.setViewVisibility(slotIds[r][c], View.VISIBLE)
-                if (c > 0) {
-                    views.setViewVisibility(colGapIds[r][c - 1], View.VISIBLE)
-                }
+                views.setViewVisibility(cellIds[r][c], View.VISIBLE)
                 views.setInt(slotIds[r][c], "setBackgroundResource", slotBg)
                 views.setImageViewResource(iconIds[r][c], iconResForAction(action))
                 views.setInt(iconIds[r][c], "setColorFilter", iconColor)
@@ -208,17 +225,16 @@ object WidgetUpdater {
 
     fun refreshAllWidgets(context: Context) {
         val manager = AppWidgetManager.getInstance(context)
-        val quickIds = manager.getAppWidgetIds(
-            ComponentName(context, NoteCraftQuickBarWidgetProvider::class.java),
+        val providers = listOf(
+            NoteCraftQuickBarWidgetProvider::class.java to WidgetKind.QUICK_BAR,
+            NoteCraftMiniWidgetProvider::class.java to WidgetKind.COMPACT,
+            NoteCraftSingleActionWidgetProvider::class.java to WidgetKind.SINGLE_ACTION,
         )
-        for (id in quickIds) {
-            refreshWidget(context, id, WidgetKind.QUICK_BAR)
-        }
-        val compactIds = manager.getAppWidgetIds(
-            ComponentName(context, NoteCraftMiniWidgetProvider::class.java),
-        )
-        for (id in compactIds) {
-            refreshWidget(context, id, WidgetKind.COMPACT)
+        for ((cls, kind) in providers) {
+            val ids = manager.getAppWidgetIds(ComponentName(context, cls))
+            for (id in ids) {
+                refreshWidget(context, id, kind)
+            }
         }
     }
 }
@@ -270,3 +286,5 @@ abstract class BaseNoteCraftWidgetProvider(
 class NoteCraftQuickBarWidgetProvider : BaseNoteCraftWidgetProvider(WidgetKind.QUICK_BAR)
 
 class NoteCraftMiniWidgetProvider : BaseNoteCraftWidgetProvider(WidgetKind.COMPACT)
+
+class NoteCraftSingleActionWidgetProvider : BaseNoteCraftWidgetProvider(WidgetKind.SINGLE_ACTION)

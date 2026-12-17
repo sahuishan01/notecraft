@@ -13,6 +13,8 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 
 class WidgetCustomizationTest {
 
@@ -139,5 +141,37 @@ class WidgetCustomizationTest {
             listOf(listOf("new-note"), listOf("daily-note"), listOf("search")),
             WidgetGridPlanner.planRows(stackedList, minWidthDp = 140, minHeightDp = 140),
         )
+
+        val singleDefault = WidgetCustomization.defaultFor(WidgetKind.SINGLE_ACTION)
+        assertFalse(singleDefault.showHeader)
+        assertEquals(listOf("new-note"), singleDefault.actions)
+    }
+
+    @Test
+    fun widgetLayoutsContainOnlyRemoteViewAllowedTags() {
+        val allowedTags = setOf("LinearLayout", "FrameLayout", "RelativeLayout", "ImageView", "TextView")
+        val candidates = listOf(
+            File("src/main/res/layout"),
+            File("app/src/main/res/layout"),
+        )
+        val layoutDir = candidates.firstOrNull { it.isDirectory }
+        assertTrue("Expected res/layout directory", layoutDir != null)
+        val widgetFiles = layoutDir!!.listFiles { f -> f.name.startsWith("widget_") && f.name.endsWith(".xml") }
+        assertTrue("Expected widget_*.xml layouts", !widgetFiles.isNullOrEmpty())
+
+        val dbf = DocumentBuilderFactory.newInstance().apply {
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        }
+        widgetFiles!!.forEach { file ->
+            val doc = dbf.newDocumentBuilder().parse(file)
+            val allNodes = doc.getElementsByTagName("*")
+            for (i in 0 until allNodes.length) {
+                val tag = allNodes.item(i).nodeName
+                assertTrue(
+                    "Disallowed RemoteViews tag <$tag> in ${file.name}",
+                    tag in allowedTags,
+                )
+            }
+        }
     }
 }

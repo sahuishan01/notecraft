@@ -6,7 +6,8 @@ import org.json.JSONObject
 
 enum class WidgetKind(val key: String, val displayName: String) {
     QUICK_BAR("quick_bar", "Workspace Widget"),
-    COMPACT("compact", "Compact Tile Widget");
+    COMPACT("compact", "2x2 Tile Widget"),
+    SINGLE_ACTION("single_action", "1x1 Quick Action");
 
     companion object {
         fun fromKey(raw: String?): WidgetKind =
@@ -146,6 +147,19 @@ data class WidgetCustomization(
                 layoutStyle = WidgetLayoutStyle.FEATURED,
                 themeStyle = WidgetThemeStyle.DARK_SLATE,
                 actions = DEFAULT_COMPACT_ACTIONS,
+            )
+
+            WidgetKind.SINGLE_ACTION -> WidgetCustomization(
+                title = "NoteCraft",
+                subtitle = "",
+                showHeader = false,
+                showSubtitle = false,
+                showLabels = true,
+                showCustomizeButton = false,
+                highlightFirstAction = true,
+                layoutStyle = WidgetLayoutStyle.GRID,
+                themeStyle = WidgetThemeStyle.DARK_SLATE,
+                actions = listOf(ShortcutActions.ACTION_NEW_NOTE),
             )
         }
 

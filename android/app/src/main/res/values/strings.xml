@@ -2,6 +2,7 @@
     <string name="app_name">NoteCraft</string>
     <string name="widget_quick_bar_desc">Customizable 2x2+ workspace widget for notes, daily notes, boards, databases, and search</string>
     <string name="widget_mini_desc">Customizable 2x2 compact capture card for quick NoteCraft actions</string>
+    <string name="widget_single_desc">Customizable 1x1 single quick action shortcut for NoteCraft</string>
     <string name="widget_new_note">New Note</string>
     <string name="widget_daily_note">Today</string>
     <string name="widget_search">Search</string>

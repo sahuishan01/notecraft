@@ -66,6 +66,18 @@
                 android:resource="@xml/notecraft_mini_widget_info" />
         </receiver>
 
+        <receiver
+            android:name=".widgets.NoteCraftSingleActionWidgetProvider"
+            android:exported="true"
+            android:label="NoteCraft 1x1 Quick Action">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/notecraft_single_widget_info" />
+        </receiver>
+
         <service
             android:name=".shortcuts.QuickNoteTileService"
             android:exported="true"

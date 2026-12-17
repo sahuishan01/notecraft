@@ -143,6 +143,50 @@ private fun WidgetLivePreview(
         WidgetThemeStyle.MINIMAL_OUTLINE -> Triple(Color(0xFF171918), Color(0xFF2E3230), Color(0xFF202321))
     }
 
+    if (kind == WidgetKind.SINGLE_ACTION) {
+        val action = clean.actions.firstOrNull() ?: ShortcutActions.ACTION_NEW_NOTE
+        val option = WidgetActionCatalog.optionFor(action)
+        val isAccent = clean.highlightFirstAction
+        val ink = if (isAccent) EditorContrast else EditorText
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF141715), RoundedCornerShape(12.dp))
+                .border(1.dp, EditorBorder, RoundedCornerShape(12.dp))
+                .padding(18.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .size(78.dp)
+                    .background(if (isAccent) EditorAccent else pillBg, RoundedCornerShape(14.dp))
+                    .border(1.dp, if (isAccent) EditorAccent else cardBorder, RoundedCornerShape(14.dp))
+                    .padding(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Image(
+                    painter = painterResource(drawableForAction(action)),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(ink),
+                    modifier = Modifier.size(24.dp),
+                )
+                if (clean.showLabels) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = option?.shortLabel ?: action,
+                        color = ink,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -299,7 +343,11 @@ fun WidgetCustomizerEditor(
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Minimum grid size: 2x2 • Select up to ${WidgetCustomization.MAX_ACTIONS} actions",
+                    text = if (kind == WidgetKind.SINGLE_ACTION) {
+                        "Minimum grid size: 1x1 • Single quick action"
+                    } else {
+                        "Minimum grid size: 2x2 • Select up to ${WidgetCustomization.MAX_ACTIONS} actions"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = EditorMuted,
                 )
@@ -311,6 +359,40 @@ fun WidgetCustomizerEditor(
 
         WidgetLivePreview(config = draft, kind = kind)
 
+        if (kind == WidgetKind.SINGLE_ACTION) {
+            val selectedAction = draft.actions.firstOrNull() ?: ShortcutActions.ACTION_NEW_NOTE
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(EditorSurface, RoundedCornerShape(10.dp))
+                    .border(1.dp, EditorBorder, RoundedCornerShape(10.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Choose Quick Action", color = EditorText, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WidgetActionCatalog.ALL.forEach { opt ->
+                        val active = selectedAction == opt.action
+                        OutlinedButton(
+                            onClick = { draft = draft.copy(actions = listOf(opt.action)) },
+                            colors = if (active) {
+                                ButtonDefaults.outlinedButtonColors(
+                                    containerColor = EditorAccent,
+                                    contentColor = EditorContrast,
+                                )
+                            } else {
+                                ButtonDefaults.outlinedButtonColors(contentColor = EditorText)
+                            },
+                        ) {
+                            Text(opt.label)
+                        }
+                    }
+                }
+            }
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -412,6 +494,7 @@ fun WidgetCustomizerEditor(
                 }
             }
         }
+        }
 
         Column(
             modifier = Modifier
@@ -422,58 +505,65 @@ fun WidgetCustomizerEditor(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Widget Appearance & Content", color = EditorText, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                value = draft.title,
-                onValueChange = { draft = draft.copy(title = it.take(28)) },
-                label = { Text("Widget Title") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = draft.subtitle,
-                onValueChange = { draft = draft.copy(subtitle = it.take(32)) },
-                label = { Text("Subtitle (shown below title when enabled)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (kind != WidgetKind.SINGLE_ACTION) {
+                OutlinedTextField(
+                    value = draft.title,
+                    onValueChange = { draft = draft.copy(title = it.take(28)) },
+                    label = { Text("Widget Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = draft.subtitle,
+                    onValueChange = { draft = draft.copy(subtitle = it.take(32)) },
+                    label = { Text("Subtitle (shown below title when enabled)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            WidgetToggleRow("Show Header Bar", draft.showHeader) {
-                draft = draft.copy(showHeader = it)
-            }
-            if (draft.showHeader) {
-                WidgetToggleRow("Show Subtitle", draft.showSubtitle) {
-                    draft = draft.copy(showSubtitle = it)
+                WidgetToggleRow("Show Header Bar", draft.showHeader) {
+                    draft = draft.copy(showHeader = it)
                 }
-                WidgetToggleRow("Show Customize Icon on Widget", draft.showCustomizeButton) {
-                    draft = draft.copy(showCustomizeButton = it)
+                if (draft.showHeader) {
+                    WidgetToggleRow("Show Subtitle", draft.showSubtitle) {
+                        draft = draft.copy(showSubtitle = it)
+                    }
+                    WidgetToggleRow("Show Customize Icon on Widget", draft.showCustomizeButton) {
+                        draft = draft.copy(showCustomizeButton = it)
+                    }
                 }
             }
             WidgetToggleRow("Show Action Labels", draft.showLabels) {
                 draft = draft.copy(showLabels = it)
             }
-            WidgetToggleRow("Highlight First Action", draft.highlightFirstAction) {
+            WidgetToggleRow(
+                if (kind == WidgetKind.SINGLE_ACTION) "Use Sage Accent Tile" else "Highlight First Action",
+                draft.highlightFirstAction,
+            ) {
                 draft = draft.copy(highlightFirstAction = it)
             }
 
-            Text("Layout Style", color = EditorAccent, style = MaterialTheme.typography.labelLarge)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                WidgetLayoutStyle.entries.forEach { style ->
-                    val selected = draft.layoutStyle == style
-                    OutlinedButton(
-                        onClick = { draft = draft.copy(layoutStyle = style) },
-                        colors = if (selected) {
-                            ButtonDefaults.outlinedButtonColors(
-                                containerColor = EditorAccent,
-                                contentColor = EditorContrast,
-                            )
-                        } else {
-                            ButtonDefaults.outlinedButtonColors(contentColor = EditorText)
-                        },
-                    ) {
-                        Text(style.label)
+            if (kind != WidgetKind.SINGLE_ACTION) {
+                Text("Layout Style", color = EditorAccent, style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WidgetLayoutStyle.entries.forEach { style ->
+                        val selected = draft.layoutStyle == style
+                        OutlinedButton(
+                            onClick = { draft = draft.copy(layoutStyle = style) },
+                            colors = if (selected) {
+                                ButtonDefaults.outlinedButtonColors(
+                                    containerColor = EditorAccent,
+                                    contentColor = EditorContrast,
+                                )
+                            } else {
+                                ButtonDefaults.outlinedButtonColors(contentColor = EditorText)
+                            },
+                        ) {
+                            Text(style.label)
+                        }
                     }
                 }
             }

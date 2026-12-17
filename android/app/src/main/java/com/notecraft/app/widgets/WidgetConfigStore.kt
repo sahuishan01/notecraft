@@ -70,6 +70,12 @@ class WidgetConfigStore(context: Context) {
         for (id in compactIds) {
             result.add(BoundWidgetSummary(id, WidgetKind.COMPACT, loadForWidget(id, WidgetKind.COMPACT)))
         }
+        val singleIds = manager.getAppWidgetIds(
+            ComponentName(appContext, NoteCraftSingleActionWidgetProvider::class.java),
+        )
+        for (id in singleIds) {
+            result.add(BoundWidgetSummary(id, WidgetKind.SINGLE_ACTION, loadForWidget(id, WidgetKind.SINGLE_ACTION)))
+        }
         return result
     }
 
@@ -78,6 +84,7 @@ class WidgetConfigStore(context: Context) {
         val info = AppWidgetManager.getInstance(appContext).getAppWidgetInfo(appWidgetId)
         return when (info?.provider?.className) {
             NoteCraftMiniWidgetProvider::class.java.name -> WidgetKind.COMPACT
+            NoteCraftSingleActionWidgetProvider::class.java.name -> WidgetKind.SINGLE_ACTION
             else -> WidgetKind.QUICK_BAR
         }
     }

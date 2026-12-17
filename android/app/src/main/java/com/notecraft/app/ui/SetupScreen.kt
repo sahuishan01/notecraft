@@ -73,6 +73,7 @@ import com.notecraft.app.update.AppUpdater
 import com.notecraft.app.widgets.BoundWidgetSummary
 import com.notecraft.app.widgets.NoteCraftMiniWidgetProvider
 import com.notecraft.app.widgets.NoteCraftQuickBarWidgetProvider
+import com.notecraft.app.widgets.NoteCraftSingleActionWidgetProvider
 import com.notecraft.app.widgets.WidgetActionCatalog
 import com.notecraft.app.widgets.WidgetConfigStore
 import com.notecraft.app.widgets.WidgetCustomizerEditor
@@ -483,6 +484,17 @@ fun SetupScreen(
                 }
                 OutlinedButton(
                     onClick = {
+                        shortcutStatus = requestPinAppWidget(
+                            context,
+                            NoteCraftSingleActionWidgetProvider::class.java,
+                            "NoteCraft 1x1 Quick Action",
+                        )
+                    },
+                ) {
+                    Text("Pin 1x1 Quick Action", color = SageAccent)
+                }
+                OutlinedButton(
+                    onClick = {
                         editingWidget = BoundWidgetSummary(
                             appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID,
                             kind = WidgetKind.QUICK_BAR,
@@ -502,6 +514,17 @@ fun SetupScreen(
                     },
                 ) {
                     Text("Customize 2x2 Tile Layout", color = AlabasterText)
+                }
+                OutlinedButton(
+                    onClick = {
+                        editingWidget = BoundWidgetSummary(
+                            appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID,
+                            kind = WidgetKind.SINGLE_ACTION,
+                            customization = widgetStore.loadDefault(WidgetKind.SINGLE_ACTION),
+                        )
+                    },
+                ) {
+                    Text("Customize 1x1 Action", color = AlabasterText)
                 }
                 OutlinedButton(
                     onClick = {
