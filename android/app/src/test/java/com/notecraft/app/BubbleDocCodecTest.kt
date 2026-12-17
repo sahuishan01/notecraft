@@ -74,7 +74,7 @@ class BubbleDocCodecTest {
     @Test
     fun bubbleContextStoreAndVaultConfigDefaultsWorkCleanly() {
         val cfg = VaultConfig(serverUrl = "https://notes.example.com", spkiPin = "sha256/abc=")
-        assertFalse(cfg.floatingBubblesEnabled)
+        assertTrue(cfg.floatingBubblesEnabled)
         assertTrue(cfg.inAppBubbleBarEnabled)
 
         BubbleContextStore.updateFromWebJson(

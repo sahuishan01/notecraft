@@ -1,6 +1,10 @@
 use crate::core::config::StickyWindowConfig;
+use crate::core::markdown::{
+    parse_markdown_text, render_tiptap_to_md_blocks, toggle_task_in_plain_markdown, MdBlock,
+};
 use crate::core::models::Item;
 use crate::core::tiptap::{inspect_tiptap_doc, StickyContentMode};
+use crate::win::md_view::{paint_markdown_canvas, MdFontSet, TaskHitRect};
 use crate::win::theme::{
     create_modern_pill_button, draw_round_rect, handle_modern_draw_item, set_modern_button_role,
     style_modern_edit, ButtonRole, CtrlBounds,
@@ -24,14 +28,16 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::EM_EMPTYUNDOBUFFER;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, KillTimer, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW,
-    SendMessageW, SetTimer, SetWindowLongPtrW, ShowWindow, EN_CHANGE, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_READONLY, ES_WANTRETURN, GWLP_USERDATA, HTCAPTION, IDC_ARROW, SW_SHOW,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_EXITSIZEMOVE,
-    WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
+    SendMessageW, SetTimer, SetWindowLongPtrW, ShowWindow, CS_DBLCLKS, EN_CHANGE, ES_AUTOVSCROLL,
+    ES_MULTILINE, ES_READONLY, ES_WANTRETURN, GWLP_USERDATA, HTCAPTION, IDC_ARROW, SW_HIDE,
+    SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_EXITSIZEMOVE,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER,
+    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
 };
 
 static REGISTER_STICKY: Once = Once::new();
@@ -43,6 +49,7 @@ const BTN_WEB: usize = 303;
 const BTN_BUBBLE: usize = 304;
 const BTN_CLOSE: usize = 305;
 const EDIT_BODY: usize = 306;
+const BTN_MODE: usize = 307;
 const TIMER_DEBOUNCE_SYNC: usize = 1;
 
 pub struct StickySavePayload {
@@ -59,13 +66,19 @@ struct StickyState {
     tray_hwnd: HWND,
     always_on_top: bool,
     read_only_rich: bool,
+    preview_mode: bool,
     status_text: String,
     rich_banner: Option<String>,
+    md_blocks: Vec<MdBlock>,
+    scroll_y: i32,
+    max_scroll: i32,
+    task_hits: Vec<TaskHitRect>,
     dirty: bool,
     wiped: bool,
     compacting: bool,
     suppress_change: bool,
     edit_hwnd: HWND,
+    btn_mode: HWND,
     btn_pin: HWND,
     btn_lock: HWND,
     btn_web: HWND,
@@ -77,6 +90,7 @@ struct StickyState {
     font_title: HFONT,
     font_ui: HFONT,
     font_body: HFONT,
+    md_fonts: MdFontSet,
 }
 
 impl Drop for StickyState {
@@ -109,7 +123,7 @@ fn ensure_sticky_class(hinst: HINSTANCE) {
         let cls = utf16(STICKY_CLASS);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: 0,
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(sticky_wnd_proc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -173,8 +187,8 @@ pub fn create_sticky_window(
             WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             layout.x,
             layout.y,
-            layout.width.max(300),
-            layout.height.max(250),
+            layout.width.max(340),
+            layout.height.max(260),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -189,6 +203,32 @@ pub fn create_sticky_window(
         let font_body = create_ui_font(-15, false, false);
 
         let (display_text, read_only_rich, rich_banner) = extract_display_content(item);
+        let mut md_blocks = render_tiptap_to_md_blocks(&item.content);
+        if md_blocks.is_empty() && !display_text.trim().is_empty() {
+            md_blocks = parse_markdown_text(&display_text);
+        }
+        let initial_preview = read_only_rich || !display_text.trim().is_empty();
+
+        let btn_mode = if read_only_rich {
+            std::ptr::null_mut()
+        } else {
+            create_modern_pill_button(
+                hwnd,
+                BTN_MODE,
+                if initial_preview { "Edit" } else { "View" },
+                CtrlBounds {
+                    x: 0,
+                    y: 8,
+                    w: 42,
+                    h: 24,
+                },
+                font_ui,
+                ButtonRole::Pill {
+                    active: initial_preview,
+                },
+                COLOR_SURFACE,
+            )
+        };
 
         let btn_pin = create_modern_pill_button(
             hwnd,
@@ -316,17 +356,23 @@ pub fn create_sticky_window(
             tray_hwnd,
             always_on_top: layout.always_on_top,
             read_only_rich,
+            preview_mode: initial_preview,
             status_text: if read_only_rich {
-                format!("{prefix}Read-only rich preview")
+                format!("{prefix}Safe Markdown view")
             } else {
                 format!("{prefix}Synced")
             },
             rich_banner,
+            md_blocks,
+            scroll_y: 0,
+            max_scroll: 0,
+            task_hits: Vec::new(),
             dirty: false,
             wiped: false,
             compacting: false,
             suppress_change: false,
             edit_hwnd,
+            btn_mode,
             btn_pin,
             btn_lock,
             btn_web,
@@ -338,10 +384,15 @@ pub fn create_sticky_window(
             font_title,
             font_ui,
             font_body,
+            md_fonts: MdFontSet::new(),
         });
         let ptr = Box::into_raw(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr as isize);
 
+        ShowWindow(
+            edit_hwnd,
+            if initial_preview { SW_HIDE } else { SW_SHOW },
+        );
         layout_sticky_children(hwnd, &*ptr);
         enable_dark_chrome(hwnd, true);
         set_always_on_top(hwnd, layout.always_on_top);
@@ -371,6 +422,11 @@ pub unsafe fn sync_remote_item(hwnd: HWND, item: &Item) {
         item.title.clone()
     };
     let (display_text, read_only_rich, rich_banner) = extract_display_content(item);
+    let mut next_blocks = render_tiptap_to_md_blocks(&item.content);
+    if next_blocks.is_empty() && !display_text.trim().is_empty() {
+        next_blocks = parse_markdown_text(&display_text);
+    }
+    state.md_blocks = next_blocks;
     if state.read_only_rich == read_only_rich {
         state.rich_banner = rich_banner;
         let current = get_hwnd_text(state.edit_hwnd).replace("\r\n", "\n");
@@ -420,6 +476,8 @@ pub unsafe fn wipe_and_close_sticky(hwnd: HWND) {
         let state = &mut *ptr;
         state.wiped = true;
         state.dirty = false;
+        state.md_blocks.clear();
+        state.task_hits.clear();
         KillTimer(hwnd, TIMER_DEBOUNCE_SYNC);
         if !state.edit_hwnd.is_null() {
             set_hwnd_text(state.edit_hwnd, "");
@@ -469,6 +527,10 @@ unsafe fn layout_sticky_children(hwnd: HWND, state: &StickyState) {
     }
     x -= 42;
     MoveWindow(state.btn_pin, x, 8, 38, 24, 1);
+    if !state.btn_mode.is_null() {
+        x -= 46;
+        MoveWindow(state.btn_mode, x, 8, 42, 24, 1);
+    }
 
     let body_top = if state.read_only_rich { 84 } else { 66 };
     MoveWindow(
@@ -558,7 +620,10 @@ unsafe extern "system" fn sticky_wnd_proc(
                 GetWindowRect(hwnd, &mut wr);
                 let y = ((lparam >> 16) as i16) as i32 - wr.top;
                 let x = ((lparam & 0xFFFF) as i16) as i32 - wr.left;
-                let right_reserved = if !state.btn_lock.is_null() { 206 } else { 158 };
+                let mut right_reserved = if !state.btn_lock.is_null() { 208 } else { 160 };
+                if !state.btn_mode.is_null() {
+                    right_reserved += 46;
+                }
                 if y < 40 && x < (wr.right - wr.left) - right_reserved {
                     return HTCAPTION as isize;
                 }
@@ -604,6 +669,12 @@ unsafe extern "system" fn sticky_wnd_proc(
                     return 0;
                 }
                 match id {
+                    BTN_MODE => {
+                        if !state.read_only_rich && !state.wiped {
+                            switch_sticky_mode(hwnd, state, !state.preview_mode);
+                        }
+                        return 0;
+                    }
                     BTN_PIN => {
                         state.always_on_top = !state.always_on_top;
                         set_hwnd_text(
@@ -663,6 +734,60 @@ unsafe extern "system" fn sticky_wnd_proc(
             DestroyWindow(hwnd);
             return 0;
         }
+        WM_MOUSEWHEEL => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if state.preview_mode && !state.wiped {
+                    let delta = ((wparam >> 16) as i16) as i32;
+                    state.scroll_y = (state.scroll_y - delta / 3).clamp(0, state.max_scroll);
+                    InvalidateRect(hwnd, std::ptr::null(), 1);
+                }
+            }
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if state.preview_mode && !state.read_only_rich && !state.wiped {
+                    let lx = (lparam & 0xFFFF) as i16 as i32;
+                    let ly = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                    if let Some(hit) = state
+                        .task_hits
+                        .iter()
+                        .find(|h| (h.rect.left..=h.rect.right).contains(&lx) && (h.rect.top..=h.rect.bottom).contains(&ly))
+                        .copied()
+                    {
+                        let raw = get_hwnd_text(state.edit_hwnd).replace("\r\n", "\n");
+                        if let Some(updated) = toggle_task_in_plain_markdown(&raw, hit.task_ordinal) {
+                            state.suppress_change = true;
+                            set_hwnd_text(state.edit_hwnd, &to_crlf(&updated));
+                            state.suppress_change = false;
+                            state.md_blocks = parse_markdown_text(&updated);
+                            state.dirty = true;
+                            let prefix = state
+                                .workspace_title
+                                .as_deref()
+                                .filter(|t| !t.trim().is_empty())
+                                .map(|t| format!("[{t}] · "))
+                                .unwrap_or_default();
+                            state.status_text = format!("{prefix}Editing...");
+                            SetTimer(hwnd, TIMER_DEBOUNCE_SYNC, 1500, None);
+                            InvalidateRect(hwnd, std::ptr::null(), 1);
+                        }
+                        return 0;
+                    }
+                }
+            }
+        }
+        WM_LBUTTONDBLCLK => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if state.preview_mode && !state.read_only_rich && !state.wiped {
+                    switch_sticky_mode(hwnd, state, false);
+                    return 0;
+                }
+            }
+        }
         WM_CTLCOLOREDIT => {
             if !ptr.is_null() {
                 let state = &*ptr;
@@ -677,7 +802,7 @@ unsafe extern "system" fn sticky_wnd_proc(
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(hwnd, &mut ps);
             if !ptr.is_null() {
-                let state = &*ptr;
+                let state = &mut *ptr;
                 let mut rc = RECT {
                     left: 0,
                     top: 0,
@@ -715,11 +840,29 @@ unsafe extern "system" fn sticky_wnd_proc(
                     bottom: rc.bottom - 11,
                 };
                 draw_round_rect(hdc, &editor_box, COLOR_STICKY_EDITOR_BG, COLOR_BORDER, 8);
+                if state.preview_mode && !state.wiped {
+                    let (content_h, hits) = paint_markdown_canvas(
+                        hdc,
+                        &editor_box,
+                        state.scroll_y,
+                        &state.md_blocks,
+                        &state.md_fonts,
+                    );
+                    let view_h = (editor_box.bottom - editor_box.top).max(1);
+                    state.max_scroll = (content_h - view_h).max(0);
+                    if state.scroll_y > state.max_scroll {
+                        state.scroll_y = state.max_scroll;
+                    }
+                    state.task_hits = hits;
+                }
 
                 SetBkMode(hdc, TRANSPARENT as i32);
                 let old_font = SelectObject(hdc, state.font_title as _);
                 SetTextColor(hdc, COLOR_TEXT);
-                let right_reserved = if !state.btn_lock.is_null() { 208 } else { 160 };
+                let mut right_reserved = if !state.btn_lock.is_null() { 208 } else { 160 };
+                if !state.btn_mode.is_null() {
+                    right_reserved += 46;
+                }
                 let mut title_rc = RECT {
                     left: 14,
                     top: 2,
@@ -799,4 +942,22 @@ unsafe extern "system" fn sticky_wnd_proc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn switch_sticky_mode(hwnd: HWND, state: &mut StickyState, preview: bool) {
+    state.preview_mode = preview;
+    state.scroll_y = 0;
+    if preview {
+        let plain = get_hwnd_text(state.edit_hwnd).replace("\r\n", "\n");
+        state.md_blocks = parse_markdown_text(&plain);
+        ShowWindow(state.edit_hwnd, SW_HIDE);
+    } else {
+        ShowWindow(state.edit_hwnd, SW_SHOW);
+        SetFocus(state.edit_hwnd);
+    }
+    if !state.btn_mode.is_null() {
+        set_hwnd_text(state.btn_mode, if preview { "Edit" } else { "View" });
+        set_modern_button_role(state.btn_mode, ButtonRole::Pill { active: preview });
+    }
+    InvalidateRect(hwnd, std::ptr::null(), 1);
 }

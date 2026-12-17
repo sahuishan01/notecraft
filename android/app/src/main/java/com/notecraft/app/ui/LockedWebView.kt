@@ -39,8 +39,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,8 +95,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -115,6 +118,7 @@ import com.notecraft.app.bubbles.BubbleNoteItem
 import com.notecraft.app.bubbles.BubbleOverlayService
 import com.notecraft.app.bubbles.BubbleSnapshot
 import java.util.Locale
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import com.notecraft.app.security.PinVerifyOutcome
 import com.notecraft.app.security.TlsPinVerifier
@@ -141,6 +145,7 @@ fun LockedWebView(
     onOpenItemConsumed: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
+    onUpdateConfig: (VaultConfig) -> Unit = {},
 ) {
     var retryNonce by remember { mutableIntStateOf(0) }
     var checkOutcome by remember(config, retryNonce) { mutableStateOf<PinVerifyOutcome?>(null) }
@@ -572,7 +577,7 @@ fun LockedWebView(
                                         },
                                         onSyncBubbleContext = { rawJson ->
                                             BubbleContextStore.updateFromWebJson(rawJson)
-                                            if (config.floatingBubblesEnabled) {
+                                            if (config.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser) {
                                                 BubbleOverlayService.syncRunningService(context, true)
                                             }
                                         },
@@ -822,7 +827,8 @@ fun LockedWebView(
                 }
             }
 
-            if (config.inAppBubbleBarEnabled && checkOutcome is PinVerifyOutcome.Verified && initialPageLoaded) {
+            val overlayRunning by BubbleOverlayService.isRunningFlow.collectAsState()
+            if (!overlayRunning && config.inAppBubbleBarEnabled && checkOutcome is PinVerifyOutcome.Verified && initialPageLoaded) {
                 InAppQuickBubbleOverlay(
                     config = config,
                     onJumpToItem = { itemId ->
@@ -833,6 +839,10 @@ fun LockedWebView(
                         )
                     },
                     onOpenOverApps = { activeItemId ->
+                        BubbleContextStore.overlayDismissedByUser = false
+                        if (!config.floatingBubblesEnabled) {
+                            onUpdateConfig(config.copy(floatingBubblesEnabled = true))
+                        }
                         if (Settings.canDrawOverlays(context)) {
                             BubbleOverlayService.expandOverApps(context, activeItemId)
                         } else {
@@ -1061,16 +1071,25 @@ private fun InAppQuickBubbleOverlay(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val bridgeCtx by BubbleContextStore.context.collectAsState()
+    var dismissedInApp by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    var containerW by remember { mutableIntStateOf(0) }
+    var containerH by remember { mutableIntStateOf(0) }
+    var insideCloseZone by remember { mutableStateOf(false) }
     var snap by remember { mutableStateOf<BubbleSnapshot?>(null) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var editorText by remember { mutableStateOf("") }
     var isDirty by remember { mutableStateOf(false) }
     var statusLabel by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+
+    if (dismissedInApp) return
 
     fun reloadFromServer() {
         val cookieHeader = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
@@ -1114,25 +1133,121 @@ private fun InAppQuickBubbleOverlay(
         }
     }
 
-    Box(modifier = modifier) {
+    Box(
+        modifier = modifier.onSizeChanged { sz ->
+            containerW = sz.width
+            containerH = sz.height
+        },
+    ) {
         if (!expanded) {
             val activeNote = snap?.notes?.firstOrNull { it.id == (selectedId ?: bridgeCtx.activeNoteId) }
             val mono = activeNote?.let { BubbleDocCodec.monogram(it.title) } ?: "N"
             val count = bridgeCtx.openedNoteIds.size.coerceAtLeast(snap?.notes?.size ?: 0)
+            val bubbleSizePx = with(density) { 58.dp.toPx() }
+            val dropTargetCenterYOffset = with(density) { 64.dp.toPx() }
+            val dropRadiusPx = with(density) { 72.dp.toPx() }
+
+            if (isDragging) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 26.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .graphicsLayer {
+                                    scaleX = if (insideCloseZone) 1.15f else 1f
+                                    scaleY = if (insideCloseZone) 1.15f else 1f
+                                }
+                                .clip(CircleShape)
+                                .background(if (insideCloseZone) Color(0xFFDC8A82) else Color(0xFF352322))
+                                .border(
+                                    2.dp,
+                                    if (insideCloseZone) Color(0xFFE8E6DF) else Color(0xFFDC8A82),
+                                    CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "✕",
+                                color = if (insideCloseZone) Color(0xFF16201B) else Color(0xFFDC8A82),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            text = if (insideCloseZone) "Release to close" else "Drop to close",
+                            color = if (insideCloseZone) Color(0xFFDC8A82) else Color(0xFFE8E6DF),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .background(Color(0xE61D211F), RoundedCornerShape(8.dp))
+                                .border(
+                                    1.dp,
+                                    if (insideCloseZone) Color(0xFFDC8A82) else Color(0xFF38403C),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .offset { IntOffset(0, offsetY.roundToInt()) }
+                    .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
                     .padding(end = 6.dp)
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures { _, dragAmount ->
-                            offsetY = (offsetY + dragAmount).coerceIn(-360f, 360f)
-                        }
+                    .size(58.dp)
+                    .pointerInput(containerW, containerH) {
+                        detectDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                insideCloseZone = false
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val maxLeft = -(containerW - bubbleSizePx).coerceAtLeast(0f)
+                                val halfH = ((containerH - bubbleSizePx) / 2f).coerceAtLeast(100f)
+                                offsetX = (offsetX + dragAmount.x).coerceIn(maxLeft, 0f)
+                                offsetY = (offsetY + dragAmount.y).coerceIn(-halfH, halfH)
+                                if (containerW > 0 && containerH > 0) {
+                                    val bx = containerW - bubbleSizePx / 2f + offsetX
+                                    val by = containerH / 2f + offsetY
+                                    val tx = containerW / 2f
+                                    val ty = containerH - dropTargetCenterYOffset
+                                    insideCloseZone = hypot((bx - tx).toDouble(), (by - ty).toDouble()) <= dropRadiusPx
+                                }
+                            },
+                            onDragEnd = {
+                                val shouldClose = insideCloseZone
+                                isDragging = false
+                                insideCloseZone = false
+                                if (shouldClose) {
+                                    dismissedInApp = true
+                                } else {
+                                    offsetX = 0f
+                                }
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                insideCloseZone = false
+                                offsetX = 0f
+                            },
+                        )
                     }
                     .clickable { expanded = true },
             ) {
                 Box(
                     modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 2.dp, bottom = 2.dp)
                         .size(46.dp)
                         .shadow(8.dp, CircleShape)
                         .clip(CircleShape)
@@ -1147,11 +1262,28 @@ private fun InAppQuickBubbleOverlay(
                         fontWeight = FontWeight.Bold,
                     )
                 }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF352322))
+                        .border(1.dp, Color(0xFFDC8A82), CircleShape)
+                        .clickable { dismissedInApp = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "✕",
+                        color = Color(0xFFDC8A82),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
                 if (count > 0) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .size(17.dp)
+                            .size(18.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF84AC97))
                             .border(1.dp, Color(0xFF1D211F), CircleShape),
@@ -1250,6 +1382,39 @@ private fun InAppQuickBubbleOverlay(
                         TextButton(onClick = { expanded = false }) {
                             Text("●", color = Color(0xFFA3ABA4), fontSize = 14.sp)
                         }
+                        TextButton(onClick = {
+                            expanded = false
+                            dismissedInApp = true
+                        }) {
+                            Text("✕", color = Color(0xFFDC8A82), fontSize = 14.sp)
+                        }
+                    }
+                }
+
+                if (!Settings.canDrawOverlays(context)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF242926))
+                            .border(1.dp, Color(0xFF38403C), RoundedCornerShape(10.dp))
+                            .clickable { onOpenOverApps(activeNote?.id) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Keep bubble over apps when minimized",
+                            color = Color(0xFFA3ABA4),
+                            fontSize = 11.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "Enable",
+                            color = Color(0xFF84AC97),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
 

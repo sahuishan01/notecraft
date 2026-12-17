@@ -209,6 +209,10 @@ class MainActivity : FragmentActivity() {
                                     onLockApp = {
                                         lockNowAndPrompt()
                                     },
+                                    onUpdateConfig = { next ->
+                                        vault.saveConfig(next)
+                                        config = next
+                                    },
                                 )
                             }
                             if (editingSettings) {
@@ -219,7 +223,13 @@ class MainActivity : FragmentActivity() {
                                         vault.saveConfig(next)
                                         config = next
                                         SecurityGuard.applyScreenProtection(this@MainActivity, next.flagSecure)
-                                        BubbleOverlayService.syncRunningService(this@MainActivity, next.floatingBubblesEnabled)
+                                        if (next.floatingBubblesEnabled) {
+                                            BubbleContextStore.overlayDismissedByUser = false
+                                        }
+                                        BubbleOverlayService.syncRunningService(
+                                            this@MainActivity,
+                                            next.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser,
+                                        )
                                         editingSettings = false
                                         settingsReturnNonce++
                                         markUnlockedSession(next)
@@ -248,7 +258,10 @@ class MainActivity : FragmentActivity() {
         if (hasSeenStart) {
             evaluateLockStateOnForeground()
         WidgetUpdater.refreshAllWidgets(this)
-        BubbleOverlayService.syncRunningService(this, config?.floatingBubblesEnabled == true)
+        BubbleOverlayService.syncRunningService(
+            this,
+            config?.floatingBubblesEnabled == true && !BubbleContextStore.overlayDismissedByUser,
+        )
         }
         hasSeenStart = true
     }
@@ -256,6 +269,9 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         val activeConfig = config
+        if (activeConfig != null && activeConfig.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser) {
+            BubbleOverlayService.syncRunningService(this, true)
+        }
         if (
             activeConfig != null &&
             activeConfig.requireBiometric &&
@@ -294,8 +310,8 @@ class MainActivity : FragmentActivity() {
                     screenLockedDuringBackground = existing.screenLockedDuringBackground || screenLockedSinceStop || lockedNow,
                 ),
             )
-            if (activeConfig.floatingBubblesEnabled) {
-                BubbleOverlayService.syncRunningService(this, true)
+            if (activeConfig.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser) {
+                BubbleOverlayService.notifyRefreshIfRunning()
             }
             promptDismissedByUser = false
         }
@@ -377,7 +393,7 @@ class MainActivity : FragmentActivity() {
         if (!activeConfig.requireBiometric) {
             editingSettings = false
         }
-        if (activeConfig.floatingBubblesEnabled) {
+        if (activeConfig.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser) {
             BubbleOverlayService.syncRunningService(this, true)
         }
     }
@@ -395,8 +411,8 @@ class MainActivity : FragmentActivity() {
                 screenLockedDuringBackground = false,
             ),
         )
-        if (config?.floatingBubblesEnabled == true) {
-            BubbleOverlayService.syncRunningService(this, true)
+        if (config?.floatingBubblesEnabled == true && !BubbleContextStore.overlayDismissedByUser) {
+            BubbleOverlayService.notifyRefreshIfRunning()
         }
         triggerBiometric()
     }

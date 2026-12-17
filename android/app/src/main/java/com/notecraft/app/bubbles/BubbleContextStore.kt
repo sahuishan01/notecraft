@@ -24,6 +24,9 @@ object BubbleContextStore {
     private val _snapshot = MutableStateFlow<BubbleSnapshot?>(null)
     val snapshot: StateFlow<BubbleSnapshot?> = _snapshot.asStateFlow()
 
+    @Volatile
+    var overlayDismissedByUser: Boolean = false
+
     fun updateFromWebJson(rawJson: String) {
         val parsed = try {
             val obj = JSONObject(rawJson)

@@ -170,7 +170,7 @@ fun SetupScreen(
         mutableStateOf(initialConfig?.inAppBubbleBarEnabled ?: true)
     }
     var floatingBubblesEnabled by remember {
-        mutableStateOf(initialConfig?.floatingBubblesEnabled ?: false)
+        mutableStateOf(initialConfig?.floatingBubblesEnabled ?: true)
     }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var probing by remember { mutableStateOf(false) }

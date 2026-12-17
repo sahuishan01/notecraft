@@ -42,9 +42,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class BubbleOverlayService : Service() {
 
@@ -56,6 +60,9 @@ class BubbleOverlayService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var cardView: LinearLayout? = null
     private var cardParams: WindowManager.LayoutParams? = null
+    private var closeTargetView: LinearLayout? = null
+    private var closeTargetCircle: TextView? = null
+    private var closeTargetHint: TextView? = null
 
     private var countBadge: TextView? = null
     private var monogramLabel: TextView? = null
@@ -100,6 +107,9 @@ class BubbleOverlayService : Service() {
             return
         }
 
+        activeInstance = this
+        _isRunning.value = true
+        BubbleContextStore.overlayDismissedByUser = false
         startMinimalForeground()
         ContextCompat.registerReceiver(
             this,
@@ -115,11 +125,12 @@ class BubbleOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopSelf()
+                dismissByUserClose()
                 return START_NOT_STICKY
             }
             ACTION_REFRESH -> refreshSnapshotFromServer()
             ACTION_EXPAND -> {
+                BubbleContextStore.overlayDismissedByUser = false
                 val targetId = intent.getStringExtra(EXTRA_NOTE_ID)
                 if (!targetId.isNullOrBlank()) {
                     selectedNoteId = targetId
@@ -133,6 +144,10 @@ class BubbleOverlayService : Service() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        _isRunning.value = false
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Exception) {
@@ -215,15 +230,96 @@ class BubbleOverlayService : Service() {
     }
 
     private fun detachAllViews() {
+        hideCloseTarget()
         bubbleView?.let { runCatching { wm.removeView(it) } }
         cardView?.let { runCatching { wm.removeView(it) } }
         bubbleView = null
         cardView = null
     }
 
+    private fun dismissByUserClose() {
+        BubbleContextStore.overlayDismissedByUser = true
+        detachAllViews()
+        stopSelf()
+    }
+
+    private fun closeTargetCenter(): Pair<Float, Float> {
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        return (screenW / 2f) to (screenH - dp(86)).toFloat()
+    }
+
+    private fun showOrUpdateCloseTarget(highlighted: Boolean) {
+        if (closeTargetView == null) {
+            val circle = TextView(this).apply {
+                text = "✕"
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+            }
+            val hint = TextView(this).apply {
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(2), dp(8), dp(2))
+            }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                addView(circle, LinearLayout.LayoutParams(dp(58), dp(58)))
+                addView(
+                    hint,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = dp(6) },
+                )
+            }
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dp(42)
+            }
+            closeTargetCircle = circle
+            closeTargetHint = hint
+            closeTargetView = box
+            runCatching { wm.addView(box, params) }
+        }
+
+        closeTargetCircle?.apply {
+            background = if (highlighted) {
+                circleBg("#DC8A82", "#E8E6DF", 2)
+            } else {
+                circleBg("#352322", "#DC8A82", 2)
+            }
+            setTextColor(Color.parseColor(if (highlighted) "#16201B" else "#DC8A82"))
+            scaleX = if (highlighted) 1.15f else 1f
+            scaleY = if (highlighted) 1.15f else 1f
+        }
+        closeTargetHint?.apply {
+            text = if (highlighted) "Release to close" else "Drop to close"
+            setTextColor(Color.parseColor(if (highlighted) "#DC8A82" else "#E8E6DF"))
+            background = roundedBg("#E61D211F", if (highlighted) "#DC8A82" else "#38403C", 1, 8)
+        }
+    }
+
+    private fun hideCloseTarget() {
+        closeTargetView?.let { runCatching { wm.removeView(it) } }
+        closeTargetView = null
+        closeTargetCircle = null
+        closeTargetHint = null
+    }
+
     private fun attachCollapsedBubble() {
         if (bubbleView != null) return
-        val sizePx = dp(54)
+        val sizePx = dp(62)
         val badgePx = dp(18)
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
@@ -252,8 +348,8 @@ class BubbleOverlayService : Service() {
         container.addView(
             disc,
             FrameLayout.LayoutParams(dp(48), dp(48), Gravity.BOTTOM or Gravity.END).apply {
-                rightMargin = dp(2)
-                bottomMargin = dp(2)
+                rightMargin = dp(4)
+                bottomMargin = dp(4)
             },
         )
 
@@ -272,6 +368,21 @@ class BubbleOverlayService : Service() {
             FrameLayout.LayoutParams(badgePx, badgePx, Gravity.TOP or Gravity.END),
         )
 
+        val closePill = TextView(this).apply {
+            background = circleBg("#352322", "#DC8A82", 1)
+            setTextColor(Color.parseColor("#DC8A82"))
+            text = "✕"
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            contentDescription = "Close bubble"
+            setOnClickListener { dismissByUserClose() }
+        }
+        container.addView(
+            closePill,
+            FrameLayout.LayoutParams(badgePx, badgePx, Gravity.TOP or Gravity.START),
+        )
+
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -280,7 +391,7 @@ class BubbleOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenW - sizePx - dp(8)
+            x = screenW - sizePx - dp(6)
             y = (screenH / 3).coerceIn(dp(72), screenH - sizePx - dp(96))
         }
 
@@ -289,6 +400,7 @@ class BubbleOverlayService : Service() {
         var startX = 0
         var startY = 0
         var moved = false
+        var insideCloseZone = false
 
         container.setOnTouchListener { _, ev ->
             val p = bubbleParams ?: return@setOnTouchListener false
@@ -299,6 +411,7 @@ class BubbleOverlayService : Service() {
                     startX = p.x
                     startY = p.y
                     moved = false
+                    insideCloseZone = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -306,20 +419,38 @@ class BubbleOverlayService : Service() {
                     val dy = (ev.rawY - downRawY).toInt()
                     if (abs(dx) > 10 || abs(dy) > 10) moved = true
                     val maxW = resources.displayMetrics.widthPixels - sizePx
-                    val maxH = resources.displayMetrics.heightPixels - sizePx - dp(24)
+                    val maxH = resources.displayMetrics.heightPixels - sizePx - dp(16)
                     p.x = (startX + dx).coerceIn(dp(4), maxW)
                     p.y = (startY + dy).coerceIn(dp(48), maxH.coerceAtLeast(dp(64)))
                     runCatching { wm.updateViewLayout(container, p) }
+                    if (moved) {
+                        val (tx, ty) = closeTargetCenter()
+                        val bx = p.x + sizePx / 2f
+                        val by = p.y + sizePx / 2f
+                        insideCloseZone = hypot((bx - tx).toDouble(), (by - ty).toDouble()) <= dp(68)
+                        showOrUpdateCloseTarget(insideCloseZone)
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (moved) {
+                    hideCloseTarget()
+                    if (moved && insideCloseZone) {
+                        dismissByUserClose()
+                    } else if (moved) {
                         // Snap cleanly back onto right screen edge
-                        val snapX = resources.displayMetrics.widthPixels - sizePx - dp(8)
+                        val snapX = resources.displayMetrics.widthPixels - sizePx - dp(6)
                         p.x = snapX
                         runCatching { wm.updateViewLayout(container, p) }
                     } else {
                         toggleExpandedCard()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    hideCloseTarget()
+                    if (moved) {
+                        p.x = resources.displayMetrics.widthPixels - sizePx - dp(6)
+                        runCatching { wm.updateViewLayout(container, p) }
                     }
                     true
                 }
@@ -398,7 +529,7 @@ class BubbleOverlayService : Service() {
         val btnNew = pillButton("+ Sticky", "#84AC97", "#16201B") { createStickyInActiveWorkspace() }
         val btnApp = pillButton("App", "#2D3330", "#E8E6DF") { openSelectedNoteInApp() }
         val btnMin = pillButton("●", "#2D3330", "#84AC97") { collapseCard() }
-        val btnStop = pillButton("✕", "#352322", "#DC8A82") { stopSelf() }
+        val btnStop = pillButton("✕ Close", "#352322", "#DC8A82") { dismissByUserClose() }
 
         listOf(btnNew, btnApp, btnMin, btnStop).forEachIndexed { i, b ->
             header.addView(
@@ -814,25 +945,45 @@ class BubbleOverlayService : Service() {
         private const val CHANNEL_ID = "notecraft_bubbles"
         private const val NOTIF_ID = 7041
 
+        @Volatile
+        private var activeInstance: BubbleOverlayService? = null
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunningFlow: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        fun notifyRefreshIfRunning() {
+            activeInstance?.let { svc ->
+                svc.scope.launch(Dispatchers.Main) {
+                    svc.refreshSnapshotFromServer()
+                }
+            }
+        }
+
         fun syncRunningService(context: Context, enabled: Boolean) {
             if (enabled && Settings.canDrawOverlays(context)) {
-                val i = Intent(context, BubbleOverlayService::class.java).apply {
-                    action = ACTION_REFRESH
+                val running = activeInstance
+                if (running != null) {
+                    notifyRefreshIfRunning()
+                } else {
+                    val i = Intent(context, BubbleOverlayService::class.java).apply {
+                        action = ACTION_REFRESH
+                    }
+                    runCatching { context.startForegroundService(i) }
                 }
-                context.startForegroundService(i)
             } else {
                 val i = Intent(context, BubbleOverlayService::class.java)
-                context.stopService(i)
+                runCatching { context.stopService(i) }
             }
         }
 
         fun expandOverApps(context: Context, noteId: String?) {
             if (!Settings.canDrawOverlays(context)) return
+            BubbleContextStore.overlayDismissedByUser = false
             val i = Intent(context, BubbleOverlayService::class.java).apply {
                 action = ACTION_EXPAND
                 if (!noteId.isNullOrBlank()) putExtra(EXTRA_NOTE_ID, noteId)
             }
-            context.startForegroundService(i)
+            runCatching { context.startForegroundService(i) }
         }
     }
 }

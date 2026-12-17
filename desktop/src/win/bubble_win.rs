@@ -1,6 +1,6 @@
 use crate::win::tray::{
     WM_APP_BUBBLE_CLICK_HUB, WM_APP_BUBBLE_CLICK_NOTE, WM_APP_BUBBLE_CLOSE_NOTE,
-    WM_APP_BUBBLE_CONTEXT, WM_APP_BUBBLE_MOVED,
+    WM_APP_BUBBLE_CONTEXT, WM_APP_BUBBLE_HIDE_DOCK, WM_APP_BUBBLE_MOVED,
 };
 use crate::win::{create_title_font, create_ui_font, utf16};
 use std::sync::Once;
@@ -16,12 +16,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, GetWindowLongPtrW, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    UpdateLayeredWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_HAND, SPI_GETWORKAREA, SWP_NOACTIVATE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOW, ULW_ALPHA, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, LoadCursorW,
+    PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SystemParametersInfoW, UpdateLayeredWindow, GWLP_USERDATA, HWND_TOPMOST, IDC_HAND,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,11 +34,16 @@ pub struct BubbleEntry {
 }
 
 static REGISTER_BUBBLE: Once = Once::new();
+static REGISTER_OVERLAY_HELPER: Once = Once::new();
 const BUBBLE_CLASS: &str = "NoteCraftBubbleDock";
-const DOCK_W: i32 = 248;
+const OVERLAY_HELPER_CLASS: &str = "NoteCraftBubbleDragOverlay";
+const DOCK_W: i32 = 256;
 const BUBBLE_DIAM: i32 = 48;
 const BUBBLE_PITCH: i32 = 58;
 const MAX_NOTE_BUBBLES: usize = 6;
+const CLOSE_TARGET_W: i32 = 124;
+const CLOSE_TARGET_H: i32 = 92;
+const GHOST_SIZE: i32 = 54;
 
 struct BubbleState {
     tray_hwnd: HWND,
@@ -47,11 +52,16 @@ struct BubbleState {
     widget_visible: bool,
     entries: Vec<BubbleEntry>,
     hovered_slot: Option<usize>, // 0..entries.len()-1 = note bubbles, entries.len() = hub bubble
+    hovered_close: Option<usize>,
+    close_slot_down: Option<usize>,
     dragging: bool,
     drag_moved: bool,
     drag_start_cursor: POINT,
     drag_start_y: i32,
     drag_slot: Option<usize>,
+    inside_close_target: bool,
+    close_target_hwnd: HWND,
+    drag_ghost_hwnd: HWND,
     font_mono: HFONT,
     font_tip: HFONT,
 }
@@ -59,6 +69,14 @@ struct BubbleState {
 impl Drop for BubbleState {
     fn drop(&mut self) {
         unsafe {
+            if !self.close_target_hwnd.is_null() {
+                DestroyWindow(self.close_target_hwnd);
+                self.close_target_hwnd = std::ptr::null_mut();
+            }
+            if !self.drag_ghost_hwnd.is_null() {
+                DestroyWindow(self.drag_ghost_hwnd);
+                self.drag_ghost_hwnd = std::ptr::null_mut();
+            }
             if !self.font_mono.is_null() {
                 DeleteObject(self.font_mono);
             }
@@ -67,6 +85,29 @@ impl Drop for BubbleState {
             }
         }
     }
+}
+
+fn ensure_overlay_helper_class(hinst: HINSTANCE) {
+    REGISTER_OVERLAY_HELPER.call_once(|| {
+        let cls = utf16(OVERLAY_HELPER_CLASS);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(DefWindowProcW),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: cls.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        unsafe {
+            RegisterClassExW(&wc);
+        }
+    });
 }
 
 fn ensure_bubble_class(hinst: HINSTANCE) {
@@ -173,11 +214,16 @@ pub fn create_bubble_dock(
             widget_visible,
             entries: trimmed,
             hovered_slot: None,
+            hovered_close: None,
+            close_slot_down: None,
             dragging: false,
             drag_moved: false,
             drag_start_cursor: POINT { x: 0, y: 0 },
             drag_start_y: clamped_y,
             drag_slot: None,
+            inside_close_target: false,
+            close_target_hwnd: std::ptr::null_mut(),
+            drag_ghost_hwnd: std::ptr::null_mut(),
             font_mono: create_title_font(-15),
             font_tip: create_ui_font(-13, true, false),
         });
@@ -329,6 +375,7 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
             let pill_right = circle_x - 10;
             let pill_top = cy_top + 7;
             let pill_bottom = cy_top + BUBBLE_DIAM - 7;
+            let close_hot = st.hovered_close == Some(idx);
             fill_rect_rgb(
                 pixels,
                 (w, h),
@@ -340,7 +387,45 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
                 },
                 [0x2D, 0x33, 0x30],
             );
+            fill_rect_rgb(
+                pixels,
+                (w, h),
+                RECT {
+                    left: pill_left + 4,
+                    top: pill_top + 6,
+                    right: pill_left + 26,
+                    bottom: pill_bottom - 6,
+                },
+                if close_hot {
+                    [0xDC, 0x8A, 0x82]
+                } else {
+                    [0x35, 0x23, 0x22]
+                },
+            );
             let old_tf = SelectObject(mem_dc, st.font_tip as _);
+            SetTextColor(
+                mem_dc,
+                if close_hot {
+                    crate::win::COLOR_ACCENT_CONTRAST
+                } else {
+                    crate::win::COLOR_DANGER
+                },
+            );
+            let mut close_rc = RECT {
+                left: pill_left + 4,
+                top: pill_top + 5,
+                right: pill_left + 26,
+                bottom: pill_bottom - 5,
+            };
+            let close_w = utf16("×");
+            DrawTextW(
+                mem_dc,
+                close_w.as_ptr(),
+                -1,
+                &mut close_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+
             SetTextColor(mem_dc, crate::win::COLOR_TEXT);
             let tip_label = if entry.workspace_title.is_empty() {
                 entry.title.clone()
@@ -348,7 +433,7 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
                 format!("{} · {}", entry.title, entry.workspace_title)
             };
             let mut tip_rc = RECT {
-                left: pill_left + 10,
+                left: pill_left + 32,
                 top: pill_top,
                 right: pill_right - 10,
                 bottom: pill_bottom,
@@ -413,6 +498,7 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
         let pill_right = circle_x - 10;
         let pill_top = hub_top + 7;
         let pill_bottom = hub_top + BUBBLE_DIAM - 7;
+        let close_hot = st.hovered_close == Some(hub_idx);
         fill_rect_rgb(
             pixels,
             (w, h),
@@ -424,7 +510,45 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
             },
             [0x2D, 0x33, 0x30],
         );
+        fill_rect_rgb(
+            pixels,
+            (w, h),
+            RECT {
+                left: pill_left + 4,
+                top: pill_top + 6,
+                right: pill_left + 26,
+                bottom: pill_bottom - 6,
+            },
+            if close_hot {
+                [0xDC, 0x8A, 0x82]
+            } else {
+                [0x35, 0x23, 0x22]
+            },
+        );
         let old_tf = SelectObject(mem_dc, st.font_tip as _);
+        SetTextColor(
+            mem_dc,
+            if close_hot {
+                crate::win::COLOR_ACCENT_CONTRAST
+            } else {
+                crate::win::COLOR_DANGER
+            },
+        );
+        let mut close_rc = RECT {
+            left: pill_left + 4,
+            top: pill_top + 5,
+            right: pill_left + 26,
+            bottom: pill_bottom - 5,
+        };
+        let close_w = utf16("×");
+        DrawTextW(
+            mem_dc,
+            close_w.as_ptr(),
+            -1,
+            &mut close_rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
+
         SetTextColor(mem_dc, crate::win::COLOR_TEXT);
         let label = if st.widget_visible {
             "NoteCraft · Hide Widget"
@@ -432,7 +556,7 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
             "NoteCraft · Open Widget"
         };
         let mut tip_rc = RECT {
-            left: pill_left + 10,
+            left: pill_left + 32,
             top: pill_top,
             right: pill_right - 10,
             bottom: pill_bottom,
@@ -613,6 +737,359 @@ fn hit_test_circle(st: &BubbleState, local_x: i32, local_y: i32) -> Option<usize
     }
 }
 
+fn hit_test_close_badge(st: &BubbleState, local_x: i32, local_y: i32) -> Option<usize> {
+    let hovered = st.hovered_slot?;
+    let cy_top = 6 + (hovered as i32) * BUBBLE_PITCH;
+    let pill_top = cy_top + 7;
+    let pill_bottom = cy_top + BUBBLE_DIAM - 7;
+    if (10..=36).contains(&local_x) && (pill_top..=pill_bottom).contains(&local_y) {
+        Some(hovered)
+    } else {
+        None
+    }
+}
+
+fn close_target_center(work: &RECT) -> (i32, i32) {
+    ((work.left + work.right) / 2, work.bottom - 64)
+}
+
+unsafe fn create_helper_layered_window(w: i32, h: i32) -> HWND {
+    let hinst = GetModuleHandleW(std::ptr::null());
+    ensure_overlay_helper_class(hinst);
+    let cls = utf16(OVERLAY_HELPER_CLASS);
+    let title = utf16("NoteCraft Overlay Helper");
+    CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+        cls.as_ptr(),
+        title.as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        w,
+        h,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        hinst,
+        std::ptr::null(),
+    )
+}
+
+unsafe fn update_close_target_window(st: &mut BubbleState, highlighted: bool) {
+    if st.close_target_hwnd.is_null() {
+        st.close_target_hwnd = create_helper_layered_window(CLOSE_TARGET_W, CLOSE_TARGET_H);
+    }
+    let hwnd = st.close_target_hwnd;
+    if hwnd.is_null() {
+        return;
+    }
+
+    let w = CLOSE_TARGET_W;
+    let h = CLOSE_TARGET_H;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+
+    let mem_dc = CreateCompatibleDC(std::ptr::null_mut());
+    let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, std::ptr::null_mut(), 0);
+    if dib.is_null() || bits_ptr.is_null() {
+        DeleteDC(mem_dc);
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, dib as _);
+    let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, (w * h * 4) as usize);
+
+    let circle_rgb = if highlighted { [0xDC, 0x8A, 0x82] } else { [0x35, 0x23, 0x22] };
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px[0] = 0x1F;
+        px[1] = 0x21;
+        px[2] = 0x1D;
+        px[3] = 0xFF;
+    }
+    let cx_box = (w - 52) / 2;
+    fill_rect_rgb(
+        pixels,
+        (w, h),
+        RECT {
+            left: cx_box,
+            top: 4,
+            right: cx_box + 52,
+            bottom: 56,
+        },
+        circle_rgb,
+    );
+    fill_rect_rgb(
+        pixels,
+        (w, h),
+        RECT {
+            left: 8,
+            top: 64,
+            right: w - 8,
+            bottom: 86,
+        },
+        [0x24, 0x29, 0x26],
+    );
+
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let old_f = SelectObject(mem_dc, st.font_mono as _);
+    SetTextColor(
+        mem_dc,
+        if highlighted {
+            crate::win::COLOR_ACCENT_CONTRAST
+        } else {
+            crate::win::COLOR_DANGER
+        },
+    );
+    let mut x_rc = RECT {
+        left: cx_box,
+        top: 4,
+        right: cx_box + 52,
+        bottom: 56,
+    };
+    let x_w = utf16("×");
+    DrawTextW(mem_dc, x_w.as_ptr(), -1, &mut x_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SelectObject(mem_dc, st.font_tip as _);
+    SetTextColor(
+        mem_dc,
+        if highlighted {
+            crate::win::COLOR_DANGER
+        } else {
+            crate::win::COLOR_TEXT
+        },
+    );
+    let mut lbl_rc = RECT {
+        left: 10,
+        top: 64,
+        right: w - 10,
+        bottom: 86,
+    };
+    let lbl_w = utf16(if highlighted { "Release to Close" } else { "Drop to Close" });
+    DrawTextW(mem_dc, lbl_w.as_ptr(), -1, &mut lbl_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(mem_dc, old_f);
+
+    let center_x = (w as f32) * 0.5;
+    let center_y = 30.0_f32;
+    let radius = 24.0_f32;
+    for y in 0..h {
+        for x in 0..w {
+            let pidx = ((y * w + x) * 4) as usize;
+            let orig_b = pixels[pidx];
+            let orig_g = pixels[pidx + 1];
+            let orig_r = pixels[pidx + 2];
+            let mut out_a = 0.0_f32;
+            let mut out_r = orig_r as f32;
+            let mut out_g = orig_g as f32;
+            let mut out_b = orig_b as f32;
+
+            let dx = (x as f32) - center_x;
+            let dy = (y as f32) - center_y;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist <= radius + 2.5 {
+                if dist <= radius - 1.5 {
+                    out_a = 246.0;
+                } else {
+                    out_r = if highlighted { 0xE8 as f32 } else { 0xDC as f32 };
+                    out_g = if highlighted { 0xE6 as f32 } else { 0x8A as f32 };
+                    out_b = if highlighted { 0xDF as f32 } else { 0x82 as f32 };
+                    out_a = 250.0;
+                }
+            } else if (64..=86).contains(&y) && (8..=w - 8).contains(&x) {
+                let border = x == 8 || x == w - 8 || y == 64 || y == 86;
+                if border {
+                    out_r = if highlighted { 0xDC as f32 } else { 0x49 as f32 };
+                    out_g = if highlighted { 0x8A as f32 } else { 0x53 as f32 };
+                    out_b = if highlighted { 0x82 as f32 } else { 0x4E as f32 };
+                }
+                out_a = 238.0;
+            }
+            let a_u8 = out_a.clamp(0.0, 255.0) as u8;
+            let scale = (a_u8 as f32) / 255.0;
+            pixels[pidx] = (out_b * scale).clamp(0.0, 255.0) as u8;
+            pixels[pidx + 1] = (out_g * scale).clamp(0.0, 255.0) as u8;
+            pixels[pidx + 2] = (out_r * scale).clamp(0.0, 255.0) as u8;
+            pixels[pidx + 3] = a_u8;
+        }
+    }
+
+    let work = get_work_area();
+    let (tcx, tcy) = close_target_center(&work);
+    let dst_pt = POINT {
+        x: tcx - w / 2,
+        y: tcy - 30,
+    };
+    let src_pt = POINT { x: 0, y: 0 };
+    let wnd_size = SIZE { cx: w, cy: h };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    UpdateLayeredWindow(hwnd, std::ptr::null_mut(), &dst_pt, &wnd_size, mem_dc, &src_pt, 0, &blend, ULW_ALPHA);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(dib as _);
+    DeleteDC(mem_dc);
+}
+
+unsafe fn update_drag_ghost_window(st: &mut BubbleState, cur: POINT, highlighted: bool) {
+    if st.drag_ghost_hwnd.is_null() {
+        st.drag_ghost_hwnd = create_helper_layered_window(GHOST_SIZE, GHOST_SIZE);
+    }
+    let hwnd = st.drag_ghost_hwnd;
+    if hwnd.is_null() {
+        return;
+    }
+
+    let w = GHOST_SIZE;
+    let h = GHOST_SIZE;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [std::mem::zeroed(); 1],
+    };
+    let mem_dc = CreateCompatibleDC(std::ptr::null_mut());
+    let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, std::ptr::null_mut(), 0);
+    if dib.is_null() || bits_ptr.is_null() {
+        DeleteDC(mem_dc);
+        return;
+    }
+    let old_bmp = SelectObject(mem_dc, dib as _);
+    let pixels = std::slice::from_raw_parts_mut(bits_ptr as *mut u8, (w * h * 4) as usize);
+
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px[0] = 0x26;
+        px[1] = 0x29;
+        px[2] = 0x24;
+        px[3] = 0xFF;
+    }
+    SetBkMode(mem_dc, TRANSPARENT as i32);
+    let old_f = SelectObject(mem_dc, st.font_mono as _);
+    SetTextColor(
+        mem_dc,
+        if highlighted {
+            crate::win::COLOR_DANGER
+        } else {
+            crate::win::COLOR_ACCENT
+        },
+    );
+    let label = match st.drag_slot {
+        Some(idx) if idx < st.entries.len() => bubble_monogram(&st.entries[idx].title),
+        _ => "N".to_string(),
+    };
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    let lw = utf16(&label);
+    DrawTextW(mem_dc, lw.as_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(mem_dc, old_f);
+
+    let center = (w as f32) * 0.5;
+    let radius = (BUBBLE_DIAM as f32) * 0.5 - 2.0;
+    for y in 0..h {
+        for x in 0..w {
+            let pidx = ((y * w + x) * 4) as usize;
+            let orig_b = pixels[pidx];
+            let orig_g = pixels[pidx + 1];
+            let orig_r = pixels[pidx + 2];
+            let mut out_a = 0.0_f32;
+            let mut out_r = orig_r as f32;
+            let mut out_g = orig_g as f32;
+            let mut out_b = orig_b as f32;
+            let dx = (x as f32) - center;
+            let dy = (y as f32) - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist <= radius + 2.0 {
+                if dist <= radius - 1.5 {
+                    out_a = 235.0;
+                } else {
+                    out_r = if highlighted { 0xDC as f32 } else { 0x84 as f32 };
+                    out_g = if highlighted { 0x8A as f32 } else { 0xAC as f32 };
+                    out_b = if highlighted { 0x82 as f32 } else { 0x97 as f32 };
+                    out_a = 248.0;
+                }
+            }
+            let a_u8 = out_a.clamp(0.0, 255.0) as u8;
+            let scale = (a_u8 as f32) / 255.0;
+            pixels[pidx] = (out_b * scale).clamp(0.0, 255.0) as u8;
+            pixels[pidx + 1] = (out_g * scale).clamp(0.0, 255.0) as u8;
+            pixels[pidx + 2] = (out_r * scale).clamp(0.0, 255.0) as u8;
+            pixels[pidx + 3] = a_u8;
+        }
+    }
+
+    let dst_pt = POINT {
+        x: cur.x - w / 2,
+        y: cur.y - h / 2,
+    };
+    let src_pt = POINT { x: 0, y: 0 };
+    let wnd_size = SIZE { cx: w, cy: h };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    UpdateLayeredWindow(hwnd, std::ptr::null_mut(), &dst_pt, &wnd_size, mem_dc, &src_pt, 0, &blend, ULW_ALPHA);
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(dib as _);
+    DeleteDC(mem_dc);
+}
+
+unsafe fn hide_drag_overlays(st: &mut BubbleState) {
+    if !st.close_target_hwnd.is_null() {
+        ShowWindow(st.close_target_hwnd, SW_HIDE);
+    }
+    if !st.drag_ghost_hwnd.is_null() {
+        ShowWindow(st.drag_ghost_hwnd, SW_HIDE);
+    }
+    st.inside_close_target = false;
+}
+
+unsafe fn post_close_for_slot(st: &BubbleState, idx: usize) {
+    if idx < st.entries.len() {
+        let id = st.entries[idx].item_id.clone();
+        PostMessageW(
+            st.tray_hwnd,
+            WM_APP_BUBBLE_CLOSE_NOTE,
+            0,
+            Box::into_raw(Box::new(id)) as isize,
+        );
+    } else if idx == st.entries.len() {
+        PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_HIDE_DOCK, 0, 0);
+    }
+}
+
 unsafe extern "system" fn bubble_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -631,22 +1108,40 @@ unsafe extern "system" fn bubble_wnd_proc(
                 if st.dragging {
                     let mut cur = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut cur);
+                    let dx = cur.x - st.drag_start_cursor.x;
                     let dy = cur.y - st.drag_start_cursor.y;
-                    if dy.abs() > 4 {
+                    if dx.abs() > 6 || dy.abs() > 6 {
                         st.drag_moved = true;
                         let work = get_work_area();
-                        let h = dock_height(st.entries.len());
-                        st.anchor_y = (st.drag_start_y + dy)
-                            .clamp(work.top + 12, (work.bottom - h - 12).max(work.top + 12));
-                        let x = work.right - DOCK_W - 6;
-                        SetWindowPos(hwnd, HWND_TOPMOST, x, st.anchor_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                        if dx.abs() <= 28 {
+                            let h = dock_height(st.entries.len());
+                            st.anchor_y = (st.drag_start_y + dy)
+                                .clamp(work.top + 12, (work.bottom - h - 12).max(work.top + 12));
+                            let x = work.right - DOCK_W - 6;
+                            SetWindowPos(hwnd, HWND_TOPMOST, x, st.anchor_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                        }
+                        let (tcx, tcy) = close_target_center(&work);
+                        let dist = (((cur.x - tcx).pow(2) + (cur.y - tcy).pow(2)) as f32).sqrt();
+                        st.inside_close_target = dist <= 54.0;
+                        update_close_target_window(st, st.inside_close_target);
+                        if dx.abs() > 14 {
+                            update_drag_ghost_window(st, cur, st.inside_close_target);
+                        } else if !st.drag_ghost_hwnd.is_null() {
+                            ShowWindow(st.drag_ghost_hwnd, SW_HIDE);
+                        }
                     }
                     return 0;
                 }
 
-                let hit = hit_test_circle(st, lx, ly);
-                if hit != st.hovered_slot {
-                    st.hovered_slot = hit;
+                let next_close = hit_test_close_badge(st, lx, ly);
+                let next_slot = if next_close.is_some() {
+                    st.hovered_slot
+                } else {
+                    hit_test_circle(st, lx, ly)
+                };
+                if next_slot != st.hovered_slot || next_close != st.hovered_close {
+                    st.hovered_slot = next_slot;
+                    st.hovered_close = next_close;
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -662,8 +1157,9 @@ unsafe extern "system" fn bubble_wnd_proc(
         windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
-                if st.hovered_slot.is_some() {
+                if st.hovered_slot.is_some() || st.hovered_close.is_some() {
                     st.hovered_slot = None;
+                    st.hovered_close = None;
                     render_bubble_dock(hwnd, st);
                 }
             }
@@ -674,27 +1170,54 @@ unsafe extern "system" fn bubble_wnd_proc(
                 let st = &mut *ptr;
                 let lx = (lparam & 0xFFFF) as i16 as i32;
                 let ly = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                if let Some(cidx) = hit_test_close_badge(st, lx, ly) {
+                    st.close_slot_down = Some(cidx);
+                    st.dragging = false;
+                    return 0;
+                }
+                st.close_slot_down = None;
                 st.drag_slot = hit_test_circle(st, lx, ly);
-                st.dragging = true;
+                st.dragging = st.drag_slot.is_some();
                 st.drag_moved = false;
+                st.inside_close_target = false;
                 GetCursorPos(&mut st.drag_start_cursor);
                 st.drag_start_y = st.anchor_y;
-                SetCapture(hwnd);
+                if st.dragging {
+                    SetCapture(hwnd);
+                }
             }
             return 0;
         }
         WM_LBUTTONUP => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
-                ReleaseCapture();
+                let lx = (lparam & 0xFFFF) as i16 as i32;
+                let ly = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                if let Some(cidx) = st.close_slot_down.take() {
+                    if hit_test_close_badge(st, lx, ly) == Some(cidx) {
+                        post_close_for_slot(st, cidx);
+                    }
+                    return 0;
+                }
+                if st.dragging {
+                    ReleaseCapture();
+                }
                 let was_dragging = st.dragging;
                 let did_move = st.drag_moved;
+                let was_inside_close = st.inside_close_target;
                 let slot = st.drag_slot.take();
                 st.dragging = false;
                 st.drag_moved = false;
+                hide_drag_overlays(st);
 
                 if was_dragging && did_move {
-                    PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_MOVED, 0, st.anchor_y as isize);
+                    if was_inside_close {
+                        if let Some(idx) = slot {
+                            post_close_for_slot(st, idx);
+                        }
+                    } else {
+                        PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_MOVED, 0, st.anchor_y as isize);
+                    }
                     return 0;
                 }
                 if let Some(idx) = slot {
@@ -709,6 +1232,15 @@ unsafe extern "system" fn bubble_wnd_proc(
                         );
                     }
                 }
+            }
+            return 0;
+        }
+        WM_CAPTURECHANGED => {
+            if !ptr.is_null() {
+                let st = &mut *ptr;
+                st.dragging = false;
+                st.drag_moved = false;
+                hide_drag_overlays(st);
             }
             return 0;
         }

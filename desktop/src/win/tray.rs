@@ -65,6 +65,7 @@ pub const WM_APP_BUBBLE_CLICK_NOTE: u32 = 0x800F;
 pub const WM_APP_BUBBLE_CLOSE_NOTE: u32 = 0x8010;
 pub const WM_APP_BUBBLE_CONTEXT: u32 = 0x8011;
 pub const WM_APP_BUBBLE_MOVED: u32 = 0x8012;
+pub const WM_APP_BUBBLE_HIDE_DOCK: u32 = 0x8013;
 
 const TIMER_REFRESH: usize = 10;
 const TIMER_OTA_STARTUP: usize = 11;
@@ -545,8 +546,8 @@ fn open_or_focus_sticky_with_dock(
         .find(|s| s.item_id == item.id)
         .cloned()
         .unwrap_or_else(|| {
-            let w = 340;
-            let h = 360;
+            let w = 380;
+            let h = 380;
             if dock_beside_bubble {
                 StickyWindowConfig {
                     item_id: item.id.clone(),
@@ -1507,6 +1508,16 @@ unsafe extern "system" fn tray_wnd_proc(
                 let state = &mut *ptr;
                 state.config.bubble_anchor_y = lparam as i32;
                 state.save_config();
+            }
+            return 0;
+        }
+        WM_APP_BUBBLE_HIDE_DOCK => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                state.config.bubbles_enabled = false;
+                state.save_config();
+                sync_bubble_dock(hwnd, state);
+                trim_working_set();
             }
             return 0;
         }

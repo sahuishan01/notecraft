@@ -578,8 +578,8 @@ mod tests {
                         body: json!({
                             "update_available": true,
                             "mode": "github_releases",
-                            "latest_version_name": "0.2.0",
-                            "latest_version_code": 200,
+                            "latest_version_name": "0.2.1",
+                            "latest_version_code": 201,
                             "sha256": "abc",
                             "release_notes": "Sticky update",
                             "mandatory": false,
@@ -603,12 +603,12 @@ mod tests {
         client.relock_all_workspaces().unwrap();
         let upd = client.check_windows_update().unwrap();
         assert!(upd.update_available);
-        assert_eq!(upd.latest_version_code, 200);
+        assert_eq!(upd.latest_version_code, 201);
 
         let calls = transport.calls.borrow();
         assert!(calls[0].2.as_deref().unwrap().contains("\"recovery\":true"));
         assert!(calls[1].1.ends_with("/api/v1/workspaces/relock-all"));
-        assert!(calls[2].1.contains("platform=windows&version_code=200"));
+        assert!(calls[2].1.contains("platform=windows&version_code=201"));
     }
 
     fn make_item(id: &str, item_type: &str, title: &str, parent_id: Option<&str>) -> Item {

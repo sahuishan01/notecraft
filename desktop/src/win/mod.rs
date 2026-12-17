@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod bubble_win;
 pub mod dialogs;
 pub mod http;
+pub mod md_view;
 pub mod sticky_win;
 pub mod theme;
 pub mod tray;
@@ -98,6 +99,16 @@ pub unsafe fn apply_font(hwnd: HWND, font: HFONT) {
 }
 
 pub fn create_ui_font(height: i32, bold: bool, mono: bool) -> HFONT {
+    create_styled_font(height, bold, false, false, mono)
+}
+
+pub fn create_styled_font(
+    height: i32,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    mono: bool,
+) -> HFONT {
     let face = if mono { "Consolas" } else { "Segoe UI" };
     let face_w = utf16(face);
     let weight = if bold { FW_SEMIBOLD } else { FW_NORMAL };
@@ -108,9 +119,9 @@ pub fn create_ui_font(height: i32, bold: bool, mono: bool) -> HFONT {
             0,
             0,
             weight as i32,
+            if italic { 1 } else { 0 },
             0,
-            0,
-            0,
+            if strike { 1 } else { 0 },
             DEFAULT_CHARSET as u32,
             0,
             0,
@@ -186,8 +197,11 @@ pub fn trim_working_set() {
 }
 
 pub fn open_url_in_browser(url: &str) {
+    let Some(safe) = crate::core::markdown::sanitize_external_url(url) else {
+        return;
+    };
     let op = utf16("open");
-    let target = utf16(url);
+    let target = utf16(&safe);
     unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),

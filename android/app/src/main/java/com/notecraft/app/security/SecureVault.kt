@@ -16,7 +16,7 @@ data class VaultConfig(
     val flagSecure: Boolean = true,
     val lockMode: LockMode = LockMode.IMMEDIATE,
     val lockTimeoutMinutes: Int = 5,
-    val floatingBubblesEnabled: Boolean = false,
+    val floatingBubblesEnabled: Boolean = true,
     val inAppBubbleBarEnabled: Boolean = true,
 )
 
@@ -54,7 +54,7 @@ class SecureVault(context: Context) {
                 flagSecure = obj.optBoolean("flagSecure", true),
                 lockMode = lockMode,
                 lockTimeoutMinutes = timeout,
-                floatingBubblesEnabled = obj.optBoolean("floatingBubblesEnabled", false),
+                floatingBubblesEnabled = obj.optBoolean("floatingBubblesEnabled", true),
                 inAppBubbleBarEnabled = obj.optBoolean("inAppBubbleBarEnabled", true),
             )
         } catch (_: Exception) {
