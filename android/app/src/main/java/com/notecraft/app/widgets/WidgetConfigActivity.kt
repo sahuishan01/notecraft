@@ -138,16 +138,34 @@ private fun WidgetLivePreview(
     val rows = WidgetGridPlanner.planRows(clean, widthDp, 150)
 
     val (cardBg, cardBorder, pillBg) = when (clean.themeStyle) {
+        WidgetThemeStyle.TRANSPARENT -> Triple(Color.Transparent, Color.Transparent, Color(0xFF242926))
         WidgetThemeStyle.DARK_SLATE -> Triple(Color(0xFF1D211F), Color(0xFF38403C), Color(0xFF242926))
         WidgetThemeStyle.DEEP_FOREST -> Triple(Color(0xFF151E19), Color(0xFF3A5144), Color(0xFF1D2B23))
         WidgetThemeStyle.MINIMAL_OUTLINE -> Triple(Color(0xFF171918), Color(0xFF2E3230), Color(0xFF202321))
     }
+    val pillBorder = if (clean.themeStyle == WidgetThemeStyle.TRANSPARENT) EditorBorder else cardBorder
 
     if (kind == WidgetKind.SINGLE_ACTION) {
         val action = clean.actions.firstOrNull() ?: ShortcutActions.ACTION_NEW_NOTE
         val option = WidgetActionCatalog.optionFor(action)
-        val isAccentBadge = clean.highlightFirstAction
-        val iconTint = if (isAccentBadge) EditorContrast else EditorAccent
+        val isTransparent = clean.themeStyle == WidgetThemeStyle.TRANSPARENT
+        val iconTint = when {
+            isTransparent && clean.highlightFirstAction -> EditorAccent
+            isTransparent -> Color.White
+            clean.highlightFirstAction -> EditorContrast
+            else -> EditorAccent
+        }
+        val badgeBg = when {
+            isTransparent -> Color.Transparent
+            clean.highlightFirstAction -> EditorAccent
+            else -> pillBg
+        }
+        val badgeBorder = when {
+            isTransparent -> Color.Transparent
+            clean.highlightFirstAction -> EditorAccent
+            else -> cardBorder
+        }
+        val previewLabelColor = if (isTransparent) Color.White else EditorText
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -161,29 +179,29 @@ private fun WidgetLivePreview(
                     .size(78.dp)
                     .background(cardBg, RoundedCornerShape(18.dp))
                     .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
-                    .padding(6.dp),
+                    .padding(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .background(if (isAccentBadge) EditorAccent else pillBg, RoundedCornerShape(10.dp))
-                        .border(1.dp, if (isAccentBadge) EditorAccent else cardBorder, RoundedCornerShape(10.dp)),
+                        .size(if (isTransparent) 40.dp else 36.dp)
+                        .background(badgeBg, RoundedCornerShape(10.dp))
+                        .border(1.dp, badgeBorder, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
                         painter = painterResource(drawableForAction(action)),
                         contentDescription = null,
                         colorFilter = ColorFilter.tint(iconTint),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(if (isTransparent) 32.dp else 20.dp),
                     )
                 }
                 if (clean.showLabels) {
-                    Spacer(modifier = Modifier.height(3.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = option?.shortLabel ?: action,
-                        color = EditorText,
+                        color = previewLabelColor,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -283,7 +301,7 @@ private fun WidgetLivePreview(
                                 )
                                 .border(
                                     1.dp,
-                                    if (isPrimary) EditorAccent else cardBorder,
+                                    if (isPrimary) EditorAccent else pillBorder,
                                     RoundedCornerShape(12.dp),
                                 )
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -545,7 +563,14 @@ fun WidgetCustomizerEditor(
                 draft = draft.copy(showLabels = it)
             }
             WidgetToggleRow(
-                if (kind == WidgetKind.SINGLE_ACTION) "Accent Icon Badge" else "Highlight First Action",
+                when {
+                    kind == WidgetKind.SINGLE_ACTION && draft.themeStyle == WidgetThemeStyle.TRANSPARENT ->
+                        "Use Sage Accent Icon"
+                    kind == WidgetKind.SINGLE_ACTION ->
+                        "Accent Icon Badge"
+                    else ->
+                        "Highlight First Action"
+                },
                 draft.highlightFirstAction,
             ) {
                 draft = draft.copy(highlightFirstAction = it)

@@ -144,7 +144,13 @@ class WidgetCustomizationTest {
 
         val singleDefault = WidgetCustomization.defaultFor(WidgetKind.SINGLE_ACTION)
         assertFalse(singleDefault.showHeader)
+        assertFalse(singleDefault.highlightFirstAction)
+        assertEquals(WidgetThemeStyle.TRANSPARENT, singleDefault.themeStyle)
         assertEquals(listOf("new-note"), singleDefault.actions)
+        assertEquals(
+            WidgetThemeStyle.TRANSPARENT,
+            WidgetCustomization.fromJsonString(singleDefault.toJsonString(), WidgetKind.SINGLE_ACTION).themeStyle,
+        )
     }
 
     @Test

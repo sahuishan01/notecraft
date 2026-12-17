@@ -28,6 +28,7 @@ enum class WidgetLayoutStyle(val id: String, val label: String, val description:
 }
 
 enum class WidgetThemeStyle(val id: String, val label: String) {
+    TRANSPARENT("transparent", "Transparent"),
     DARK_SLATE("dark_slate", "NoteCraft Slate"),
     DEEP_FOREST("deep_forest", "Deep Forest"),
     MINIMAL_OUTLINE("minimal_outline", "Minimal Neutral");
@@ -156,9 +157,9 @@ data class WidgetCustomization(
                 showSubtitle = false,
                 showLabels = true,
                 showCustomizeButton = false,
-                highlightFirstAction = true,
+                highlightFirstAction = false,
                 layoutStyle = WidgetLayoutStyle.GRID,
-                themeStyle = WidgetThemeStyle.DARK_SLATE,
+                themeStyle = WidgetThemeStyle.TRANSPARENT,
                 actions = listOf(ShortcutActions.ACTION_NEW_NOTE),
             )
         }

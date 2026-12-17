@@ -15,6 +15,7 @@ import com.notecraft.app.shortcuts.ShortcutActions
 
 private const val COLOR_INK_DARK = 0xFF16201B.toInt()
 private const val COLOR_INK_LIGHT = 0xFFE8E6DF.toInt()
+private const val COLOR_INK_WHITE = 0xFFFFFFFF.toInt()
 private const val COLOR_INK_SAGE = 0xFF84AC97.toInt()
 
 object WidgetRenderer {
@@ -92,12 +93,14 @@ object WidgetRenderer {
     }
 
     private fun containerBgRes(theme: WidgetThemeStyle): Int = when (theme) {
+        WidgetThemeStyle.TRANSPARENT -> R.drawable.widget_bg_transparent
         WidgetThemeStyle.DARK_SLATE -> R.drawable.widget_bg
         WidgetThemeStyle.DEEP_FOREST -> R.drawable.widget_bg_forest
         WidgetThemeStyle.MINIMAL_OUTLINE -> R.drawable.widget_bg_minimal
     }
 
     private fun pillBgRes(theme: WidgetThemeStyle): Int = when (theme) {
+        WidgetThemeStyle.TRANSPARENT -> R.drawable.widget_pill_bg
         WidgetThemeStyle.DARK_SLATE -> R.drawable.widget_pill_bg
         WidgetThemeStyle.DEEP_FOREST -> R.drawable.widget_pill_forest_bg
         WidgetThemeStyle.MINIMAL_OUTLINE -> R.drawable.widget_pill_minimal_bg
@@ -110,9 +113,19 @@ object WidgetRenderer {
     ): RemoteViews {
         val action = config.actions.firstOrNull() ?: ShortcutActions.ACTION_NEW_NOTE
         val option = WidgetActionCatalog.optionFor(action)
-        val isAccentBadge = config.highlightFirstAction
-        val iconColor = if (isAccentBadge) COLOR_INK_DARK else COLOR_INK_SAGE
-        val badgeBgRes = if (isAccentBadge) R.drawable.widget_accent_bg else pillBgRes(config.themeStyle)
+        val isTransparent = config.themeStyle == WidgetThemeStyle.TRANSPARENT
+        val iconColor = when {
+            isTransparent && config.highlightFirstAction -> COLOR_INK_SAGE
+            isTransparent -> COLOR_INK_WHITE
+            config.highlightFirstAction -> COLOR_INK_DARK
+            else -> COLOR_INK_SAGE
+        }
+        val badgeBgRes = when {
+            isTransparent -> R.drawable.widget_bg_transparent
+            config.highlightFirstAction -> R.drawable.widget_accent_bg
+            else -> pillBgRes(config.themeStyle)
+        }
+        val labelColor = if (isTransparent) COLOR_INK_WHITE else COLOR_INK_LIGHT
 
         return RemoteViews(context.packageName, R.layout.widget_single_action).apply {
             setInt(R.id.widget_single_root, "setBackgroundResource", containerBgRes(config.themeStyle))
@@ -122,7 +135,7 @@ object WidgetRenderer {
             setContentDescription(R.id.widget_single_icon, option?.label ?: action)
             setViewVisibility(R.id.widget_single_label, if (config.showLabels) View.VISIBLE else View.GONE)
             setTextViewText(R.id.widget_single_label, option?.shortLabel ?: action)
-            setTextColor(R.id.widget_single_label, COLOR_INK_LIGHT)
+            setTextColor(R.id.widget_single_label, labelColor)
             setOnClickPendingIntent(
                 R.id.widget_single_root,
                 pendingShortcut(context, action, appWidgetId * 32),
