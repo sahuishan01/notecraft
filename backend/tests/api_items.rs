@@ -889,3 +889,348 @@ async fn folder_nesting_unparent_cycle_guard_and_safe_delete() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+async fn send_desktop_req(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    bearer: Option<&str>,
+    desktop_mode: bool,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req_builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if desktop_mode {
+        req_builder = req_builder.header("x-client-mode", "desktop");
+    }
+    if let Some(tok) = bearer {
+        req_builder = req_builder.header("authorization", format!("Bearer {tok}"));
+    }
+    let body = match body {
+        Some(v) => Body::from(v.to_string()),
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(req_builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, parsed)
+}
+
+#[tokio::test]
+async fn workspace_locks_desktop_tokens_recovery_and_windows_ota() {
+    let pool = init_pool("sqlite::memory:").await.unwrap();
+    let app = build_router(pool.clone(), None);
+
+    // 1. Register user via browser flow (must NOT leak session token in JSON body)
+    let (status, reg_browser, browser_cookie) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "username": "owner", "password": "OwnerAccountPassword1!" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(reg_browser.get("token").is_none());
+    let browser_c = browser_cookie.unwrap();
+
+    // 2. Second session simulating Windows native client using X-Client-Mode: desktop
+    let (status, desktop_login) = send_desktop_req(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        true,
+        Some(json!({ "username": "owner", "password": "OwnerAccountPassword1!" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let bearer_tok = desktop_login["token"].as_str().unwrap().to_string();
+    assert!(!bearer_tok.is_empty());
+
+    // 3. Create two workspaces (ws1 & ws2) plus nested folder/note/public share in ws1
+    let (status, ws1) = send_desktop_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&bearer_tok),
+        true,
+        Some(json!({ "type": "workspace", "title": "Finance" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ws1_id = ws1["id"].as_str().unwrap().to_string();
+
+    let (status, ws2) = send_desktop_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&bearer_tok),
+        true,
+        Some(json!({ "type": "workspace", "title": "Personal" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ws2_id = ws2["id"].as_str().unwrap().to_string();
+
+    let (status, folder) = send_desktop_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&bearer_tok),
+        true,
+        Some(json!({ "type": "folder", "title": "Tax", "parent_id": ws1_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let folder_id = folder["id"].as_str().unwrap().to_string();
+
+    let (status, note1) = send_desktop_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&bearer_tok),
+        true,
+        Some(json!({
+            "type": "note",
+            "title": "Secret Return",
+            "parent_id": folder_id,
+            "search_text": "confidential tax numbers"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let note1_id = note1["id"].as_str().unwrap().to_string();
+
+    let (status, pub_share) = send_desktop_req(
+        &app,
+        "POST",
+        &format!("/api/v1/items/{note1_id}/public-share"),
+        Some(&bearer_tok),
+        true,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pub_token = pub_share["token"].as_str().unwrap().to_string();
+
+    // 4. Lock ws1 and ws2 with DIFFERENT passwords via desktop session
+    let (status, lock1) = send_desktop_req(
+        &app,
+        "PUT",
+        &format!("/api/v1/workspaces/{ws1_id}/lock"),
+        Some(&bearer_tok),
+        true,
+        Some(json!({ "password": "ws1-pin-alpha" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(lock1["is_locked"], true);
+    assert_eq!(lock1["is_unlocked"], true);
+
+    let (status, _) = send_desktop_req(
+        &app,
+        "PUT",
+        &format!("/api/v1/workspaces/{ws2_id}/lock"),
+        Some(&bearer_tok),
+        true,
+        Some(json!({ "password": "ws2-pin-beta" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 5. Browser session (separate session token!) must see ws1 locked, hidden child items, and HTTP 423 on direct access
+    let (status, browser_locks, _) =
+        send_req(&app, "GET", "/api/v1/workspaces/locks", Some(&browser_c), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ws1_status = browser_locks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["workspace_id"] == ws1_id)
+        .unwrap();
+    assert_eq!(ws1_status["is_locked"], true);
+    assert_eq!(ws1_status["is_unlocked"], false);
+
+    let (status, browser_list, _) =
+        send_req(&app, "GET", "/api/v1/items", Some(&browser_c), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let listed_ids: Vec<&str> = browser_list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert!(listed_ids.contains(&ws1_id.as_str()));
+    assert!(!listed_ids.contains(&folder_id.as_str()));
+    assert!(!listed_ids.contains(&note1_id.as_str()));
+
+    let (status, _, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{note1_id}"),
+        Some(&browser_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::LOCKED);
+
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&browser_c),
+        Some(json!({ "type": "note", "title": "Bypass", "parent_id": folder_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::LOCKED);
+
+    // Anonymous public share for an item inside a locked workspace must be blocked
+    let (status, _, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/public/items/{pub_token}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::LOCKED);
+
+    // 6. Wrong workspace password rejected on unlock; right ws1 password unlocks ws1 only
+    let (status, _, _) = send_req(
+        &app,
+        "POST",
+        &format!("/api/v1/workspaces/{ws1_id}/unlock"),
+        Some(&browser_c),
+        Some(json!({ "password": "ws2-pin-beta" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, unlocked, _) = send_req(
+        &app,
+        "POST",
+        &format!("/api/v1/workspaces/{ws1_id}/unlock"),
+        Some(&browser_c),
+        Some(json!({ "password": "ws1-pin-alpha" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unlocked["is_unlocked"], true);
+
+    let (status, got_note, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{note1_id}"),
+        Some(&browser_c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(got_note["title"], "Secret Return");
+
+    // 7. Relock all clears desktop session unlocks; recovery fallback allows owner account login password
+    let (status, _) = send_desktop_req(
+        &app,
+        "POST",
+        "/api/v1/workspaces/relock-all",
+        Some(&bearer_tok),
+        true,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = send_desktop_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{note1_id}"),
+        Some(&bearer_tok),
+        true,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::LOCKED);
+
+    // Owner unlocks ws2 via explicit recovery mode using account password
+    let (status, recovered) = send_desktop_req(
+        &app,
+        "POST",
+        &format!("/api/v1/workspaces/{ws2_id}/unlock"),
+        Some(&bearer_tok),
+        true,
+        Some(json!({ "password": "OwnerAccountPassword1!", "recovery": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(recovered["is_unlocked"], true);
+
+    // Owner removes ws1 lock using owner account login password recovery fallback
+    let (status, _, _) = send_req(
+        &app,
+        "DELETE",
+        &format!("/api/v1/workspaces/{ws1_id}/lock"),
+        Some(&browser_c),
+        Some(json!({ "current_password": "OwnerAccountPassword1!" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Now anonymous public share is accessible again because ws1 is unlocked permanently
+    let (status, _, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/public/items/{pub_token}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 8. Multi-platform OTA: seed desktop cache and verify ?platform=windows
+    sqlx::query(
+        "UPDATE desktop_update_cache SET cached_json = ?, cached_at = ? WHERE id = 1",
+    )
+    .bind(
+        json!({
+            "version_name": "0.1.0",
+            "version_code": 25,
+            "apk_url": "https://github.com/sahuishan01/notecraft/releases/download/desktop-v0.1.0/notecraft-desktop-setup-0.1.0.exe",
+            "sha256": "b".repeat(64),
+            "release_notes": "VersionCode: 25\nInitial Windows desktop release"
+        })
+        .to_string(),
+    )
+    .bind(chrono::Utc::now().timestamp_millis())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, win_ota, _) = send_req(
+        &app,
+        "GET",
+        "/api/v1/app/update?platform=windows&version_code=10",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(win_ota["update_available"], true);
+    assert_eq!(win_ota["latest_version_name"], "0.1.0");
+    assert_eq!(win_ota["latest_version_code"], 25);
+    assert_eq!(
+        win_ota["download_path"],
+        "/api/v1/app/update/download?platform=windows"
+    );
+}

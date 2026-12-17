@@ -5,3 +5,4 @@ pub mod health;
 pub mod items;
 pub mod plugins;
 pub mod updates;
+pub mod workspaces;

@@ -666,4 +666,188 @@ describe('Shell & AuthGate responsive UI', () => {
       ),
     );
   });
+
+  it('shows locked workspace badge, unlocks with recovery fallback, and manages lock in OrganizeModal', async () => {
+    let unlocked = false;
+    let hasLock = true;
+    const lockedWs = {
+      id: 'ws-sec',
+      type: 'workspace',
+      title: 'Secret Vault',
+      parent_id: null,
+      owner_id: 'u1',
+      owner_username: 'admin',
+      access_role: 'owner',
+      properties: {},
+      content: {},
+      search_text: '',
+      sort_order: 0,
+      is_archived: false,
+      created_at: 1,
+      updated_at: 1,
+    };
+    const hiddenChild = {
+      id: 'n-secret',
+      type: 'note',
+      title: 'Keys Inventory',
+      parent_id: 'ws-sec',
+      owner_id: 'u1',
+      owner_username: 'admin',
+      access_role: 'owner',
+      properties: {},
+      content: { type: 'doc', content: [] },
+      search_text: '',
+      sort_order: 1,
+      is_archived: false,
+      created_at: 2,
+      updated_at: 2,
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items' && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(unlocked ? [lockedWs, hiddenChild] : [lockedWs]), {
+          status: 200,
+        });
+      }
+      if (url === '/api/v1/workspaces/locks') {
+        return new Response(
+          JSON.stringify([
+            {
+              workspace_id: 'ws-sec',
+              title: 'Secret Vault',
+              is_owner: true,
+              is_locked: hasLock,
+              is_unlocked: hasLock ? unlocked : true,
+              unlocked_until: unlocked ? 9999999999 : null,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/workspaces/ws-sec/unlock' && init?.method === 'POST') {
+        unlocked = true;
+        return new Response(
+          JSON.stringify({
+            workspace_id: 'ws-sec',
+            title: 'Secret Vault',
+            is_owner: true,
+            is_locked: true,
+            is_unlocked: true,
+            unlocked_until: 9999999999,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/workspaces/ws-sec/relock' && init?.method === 'POST') {
+        unlocked = false;
+        return new Response(null, { status: 204 });
+      }
+      if (url === '/api/v1/workspaces/ws-sec/lock' && init?.method === 'PUT') {
+        hasLock = true;
+        unlocked = true;
+        return new Response(
+          JSON.stringify({
+            workspace_id: 'ws-sec',
+            title: 'Secret Vault',
+            is_owner: true,
+            is_locked: true,
+            is_unlocked: true,
+            unlocked_until: 9999999999,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/workspaces/ws-sec/lock' && init?.method === 'DELETE') {
+        hasLock = false;
+        unlocked = true;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await screen.findByLabelText('Secret Vault locked');
+    await screen.findByText('Workspace Locked');
+    expect(screen.queryByText('Keys Inventory')).toBeNull();
+
+    // Unlock using owner account recovery checkbox
+    fireEvent.click(screen.getByLabelText(/Recover access using owner account login password/i));
+    fireEvent.change(screen.getByLabelText('Workspace unlock password'), {
+      target: { value: 'owner-account-pass' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock Workspace' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/workspaces/ws-sec/unlock',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ password: 'owner-account-pass', recovery: true }),
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.getAllByText('Keys Inventory').length).toBeGreaterThan(0));
+
+    // Open Organize modal on workspace and remove lock via account password
+    fireEvent.click(screen.getByRole('button', { name: 'Organize Secret Vault' }));
+    await screen.findByRole('heading', { name: /Organize & Tag/i });
+    fireEvent.change(screen.getByLabelText('Current workspace lock or account password'), {
+      target: { value: 'owner-account-pass' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Lock' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/workspaces/ws-sec/lock',
+        expect.objectContaining({
+          method: 'DELETE',
+          body: JSON.stringify({ current_password: 'owner-account-pass' }),
+        }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByText('Not locked')).toBeTruthy());
+
+    // Re-enable lock in OrganizeModal, close, then relock from FolderView
+    fireEvent.change(screen.getByLabelText('New workspace lock password'), {
+      target: { value: 'vault-secret-2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Enable Workspace Lock' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/workspaces/ws-sec/lock',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ password: 'vault-secret-2' }),
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Relock' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/workspaces/ws-sec/relock',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+    await screen.findByText('Workspace Locked');
+  });
 });

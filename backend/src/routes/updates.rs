@@ -106,6 +106,18 @@ pub struct UpdateConfigInput {
 #[derive(Debug, Deserialize)]
 pub struct CheckUpdateQuery {
     pub version_code: Option<i64>,
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct DesktopUpdateCacheRow {
+    tag_prefix: String,
+    cached_json: String,
+    cached_at: i64,
+}
+
+fn is_windows_platform(platform: Option<&str>) -> bool {
+    platform.is_some_and(|p| p.trim().eq_ignore_ascii_case("windows"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,6 +205,8 @@ async fn load_config_row(pool: &SqlitePool) -> Result<UpdateConfigRow, AppError>
 async fn fetch_latest_github_release(
     repo: &str,
     tag_prefix: &str,
+    preferred_suffix: &str,
+    preferred_prefix: Option<&str>,
 ) -> Result<Option<CachedGithubRelease>, AppError> {
     if !repo.contains('/') || repo.contains("..") {
         return Err(AppError::BadRequest("invalid github_repo format".into()));
@@ -223,11 +237,21 @@ async fn fetch_latest_github_release(
         if rel.draft || rel.prerelease || !rel.tag_name.starts_with(tag_prefix) {
             continue;
         }
-        let Some(apk_asset) = rel
-            .assets
-            .iter()
-            .find(|a| a.name.ends_with(".apk") && a.browser_download_url.starts_with("https://"))
-        else {
+        let target_asset = preferred_prefix
+            .and_then(|pref| {
+                rel.assets.iter().find(|a| {
+                    a.name.starts_with(pref)
+                        && a.name.ends_with(preferred_suffix)
+                        && a.browser_download_url.starts_with("https://")
+                })
+            })
+            .or_else(|| {
+                rel.assets.iter().find(|a| {
+                    a.name.ends_with(preferred_suffix)
+                        && a.browser_download_url.starts_with("https://")
+                })
+            });
+        let Some(target_asset) = target_asset else {
             continue;
         };
 
@@ -239,7 +263,7 @@ async fn fetch_latest_github_release(
         {
             if let Ok(sums_resp) = client.get(&sums_asset.browser_download_url).send().await {
                 if let Ok(text) = sums_resp.text().await {
-                    sha256 = parse_sha256_for_apk(&text, &apk_asset.name);
+                    sha256 = parse_sha256_for_apk(&text, &target_asset.name);
                 }
             }
         }
@@ -255,7 +279,7 @@ async fn fetch_latest_github_release(
         return Ok(Some(CachedGithubRelease {
             version_name,
             version_code,
-            apk_url: apk_asset.browser_download_url.clone(),
+            apk_url: target_asset.browser_download_url.clone(),
             sha256,
             release_notes: body,
         }));
@@ -282,10 +306,62 @@ async fn resolve_github_cached(
         }
     }
 
-    match fetch_latest_github_release(&cfg.github_repo, &cfg.tag_prefix).await {
+    match fetch_latest_github_release(&cfg.github_repo, &cfg.tag_prefix, ".apk", None).await {
         Ok(Some(rel)) => {
             let json = serde_json::to_string(&rel)?;
             sqlx::query("UPDATE app_update_config SET cached_json = ?, cached_at = ? WHERE id = 1")
+                .bind(&json)
+                .bind(now)
+                .execute(pool)
+                .await?;
+            Ok(Some(rel))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => {
+            if let Some(stale) = cached {
+                Ok(Some(stale))
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+async fn resolve_desktop_github_cached(
+    pool: &SqlitePool,
+    cfg: &AppUpdateConfig,
+) -> Result<Option<CachedGithubRelease>, AppError> {
+    let cache_row: DesktopUpdateCacheRow = sqlx::query_as(
+        "SELECT tag_prefix, cached_json, cached_at FROM desktop_update_cache WHERE id = 1",
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let prefix = env::var("DESKTOP_UPDATE_TAG_PREFIX").unwrap_or(cache_row.tag_prefix);
+    let now = Utc::now().timestamp_millis();
+    let cached = if !cache_row.cached_json.is_empty() {
+        serde_json::from_str::<CachedGithubRelease>(&cache_row.cached_json).ok()
+    } else {
+        None
+    };
+
+    if let Some(ref rel) = cached {
+        if cache_row.cached_at + CACHE_TTL_MS > now {
+            return Ok(Some(rel.clone()));
+        }
+    }
+
+    match fetch_latest_github_release(
+        &cfg.github_repo,
+        &prefix,
+        ".exe",
+        Some("notecraft-desktop-setup"),
+    )
+    .await
+    {
+        Ok(Some(rel)) => {
+            let json = serde_json::to_string(&rel)?;
+            sqlx::query("UPDATE desktop_update_cache SET cached_json = ?, cached_at = ? WHERE id = 1")
                 .bind(&json)
                 .bind(now)
                 .execute(pool)
@@ -310,9 +386,15 @@ pub async fn check_update(
     let row = load_config_row(&pool).await?;
     let cfg = AppUpdateConfig::from(row.clone());
     let client_code = query.version_code.unwrap_or(0);
+    let is_win = is_windows_platform(query.platform.as_deref());
+    let download_endpoint = if is_win {
+        "/api/v1/app/update/download?platform=windows"
+    } else {
+        "/api/v1/app/update/download"
+    };
 
-    match cfg.mode.as_str() {
-        "disabled" => Ok(Json(AppUpdateCheckResponse {
+    if cfg.mode == "disabled" {
+        return Ok(Json(AppUpdateCheckResponse {
             update_available: false,
             mode: cfg.mode,
             latest_version_name: String::new(),
@@ -321,80 +403,93 @@ pub async fn check_update(
             release_notes: String::new(),
             mandatory: false,
             download_path: String::new(),
-        })),
-        "manual" => {
-            let available = !cfg.manual_apk_url.is_empty() && cfg.manual_version_code > client_code;
-            Ok(Json(AppUpdateCheckResponse {
-                update_available: available,
-                mode: cfg.mode,
-                latest_version_name: cfg.manual_version_name,
-                latest_version_code: cfg.manual_version_code,
-                sha256: cfg.manual_sha256,
-                release_notes: cfg.manual_notes,
-                mandatory: cfg.mandatory,
-                download_path: "/api/v1/app/update/download".to_string(),
-            }))
-        }
-        _ => {
-            let latest = resolve_github_cached(&pool, &row, &cfg).await.ok().flatten();
-            if let Some(rel) = latest {
-                let available = rel.version_code > client_code;
-                Ok(Json(AppUpdateCheckResponse {
-                    update_available: available,
-                    mode: cfg.mode,
-                    latest_version_name: rel.version_name,
-                    latest_version_code: rel.version_code,
-                    sha256: rel.sha256,
-                    release_notes: rel.release_notes,
-                    mandatory: cfg.mandatory,
-                    download_path: "/api/v1/app/update/download".to_string(),
-                }))
-            } else {
-                Ok(Json(AppUpdateCheckResponse {
-                    update_available: false,
-                    mode: cfg.mode,
-                    latest_version_name: String::new(),
-                    latest_version_code: 0,
-                    sha256: String::new(),
-                    release_notes: String::new(),
-                    mandatory: false,
-                    download_path: String::new(),
-                }))
-            }
-        }
+        }));
+    }
+
+    if cfg.mode == "manual" && !is_win {
+        let available = !cfg.manual_apk_url.is_empty() && cfg.manual_version_code > client_code;
+        return Ok(Json(AppUpdateCheckResponse {
+            update_available: available,
+            mode: cfg.mode,
+            latest_version_name: cfg.manual_version_name,
+            latest_version_code: cfg.manual_version_code,
+            sha256: cfg.manual_sha256,
+            release_notes: cfg.manual_notes,
+            mandatory: cfg.mandatory,
+            download_path: download_endpoint.to_string(),
+        }));
+    }
+
+    let latest = if is_win {
+        resolve_desktop_github_cached(&pool, &cfg).await.ok().flatten()
+    } else {
+        resolve_github_cached(&pool, &row, &cfg).await.ok().flatten()
+    };
+
+    if let Some(rel) = latest {
+        let available = rel.version_code > client_code;
+        Ok(Json(AppUpdateCheckResponse {
+            update_available: available,
+            mode: cfg.mode,
+            latest_version_name: rel.version_name,
+            latest_version_code: rel.version_code,
+            sha256: rel.sha256,
+            release_notes: rel.release_notes,
+            mandatory: cfg.mandatory,
+            download_path: download_endpoint.to_string(),
+        }))
+    } else {
+        Ok(Json(AppUpdateCheckResponse {
+            update_available: false,
+            mode: cfg.mode,
+            latest_version_name: String::new(),
+            latest_version_code: 0,
+            sha256: String::new(),
+            release_notes: String::new(),
+            mandatory: false,
+            download_path: String::new(),
+        }))
     }
 }
 
-pub async fn download_update(State(pool): State<SqlitePool>) -> Result<Response, AppError> {
+pub async fn download_update(
+    State(pool): State<SqlitePool>,
+    Query(query): Query<CheckUpdateQuery>,
+) -> Result<Response, AppError> {
     let row = load_config_row(&pool).await?;
     let cfg = AppUpdateConfig::from(row.clone());
+    let is_win = is_windows_platform(query.platform.as_deref());
 
-    let apk_url = match cfg.mode.as_str() {
+    let asset_url = match cfg.mode.as_str() {
         "disabled" => return Err(AppError::NotFound),
-        "manual" => cfg.manual_apk_url.clone(),
+        "manual" if !is_win => cfg.manual_apk_url.clone(),
+        _ if is_win => resolve_desktop_github_cached(&pool, &cfg)
+            .await?
+            .map(|r| r.apk_url)
+            .ok_or(AppError::NotFound)?,
         _ => resolve_github_cached(&pool, &row, &cfg)
             .await?
             .map(|r| r.apk_url)
             .ok_or(AppError::NotFound)?,
     };
 
-    if !apk_url.starts_with("https://") {
+    if !asset_url.starts_with("https://") {
         return Err(AppError::BadRequest(
-            "APK download URL must use https://".into(),
+            "download URL must use https://".into(),
         ));
     }
 
     let client = get_apk_stream_client()?;
 
     let upstream = client
-        .get(&apk_url)
+        .get(&asset_url)
         .send()
         .await
         .map_err(|e| AppError::BadRequest(format!("upstream download failed: {e}")))?;
 
     if !upstream.status().is_success() {
         return Err(AppError::BadRequest(format!(
-            "upstream APK returned HTTP {}",
+            "upstream installer returned HTTP {}",
             upstream.status()
         )));
     }
@@ -404,17 +499,24 @@ pub async fn download_update(State(pool): State<SqlitePool>) -> Result<Response,
     let body = Body::from_stream(stream);
     let mut res = Response::new(body);
     *res.status_mut() = StatusCode::OK;
+    let (content_type, content_disp) = if is_win {
+        (
+            "application/vnd.microsoft.portable-executable",
+            "attachment; filename=\"notecraft-desktop-setup.exe\"",
+        )
+    } else {
+        (
+            "application/vnd.android.package-archive",
+            "attachment; filename=\"notecraft-update.apk\"",
+        )
+    };
     res.headers_mut().insert(
         CONTENT_TYPE,
-        "application/vnd.android.package-archive"
-            .parse()
-            .expect("valid header"),
+        content_type.parse().expect("valid header"),
     );
     res.headers_mut().insert(
         CONTENT_DISPOSITION,
-        "attachment; filename=\"notecraft-update.apk\""
-            .parse()
-            .expect("valid header"),
+        content_disp.parse().expect("valid header"),
     );
     if let Some(len) = content_len {
         if let Ok(val) = HeaderValue::from_str(&len.to_string()) {

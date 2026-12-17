@@ -37,6 +37,7 @@ Plugin-first workspace combining the best of **Obsidian**, **AFFiNE**, and **Not
 
 - [x] Workspaces, Infinite Folder Nesting & Auto-Grouped Daily Notes (`workspace` + nested `folder` hierarchy, cycle guard & safe child promotion on delete, auto-grouping Daily Notes into `Daily Notes / YYYY-MM`, bottom-right Quick Action FAB replacement for sidebar create grid)
 - [x] Tags View & `#tag` parser (inline `#nested/tag` extraction, sidebar `[Folders | Tags]` tree, manual tagging modal & `#tag` search)
+- [x] Server-Verified Workspace Locks & Windows Desktop Companion (per-workspace Argon2id passwords with owner account password recovery fallback, HTTP `423 Locked` enforcement, Pure Win32 tray + widgets + always-on-top sticky pads + Inno Setup boot autostart + `?platform=windows` OTA)
 - [ ] Interactive Graph View (force-directed note/board/database connection map with filters & zoom)
 - [ ] Outgoing Links panel (linked items + unlinked mention suggestions in active note)
 - [ ] Hover Page Preview / Center Peek (`Shift+Click` / hover preview on `[[wikilink]]` without leaving context)

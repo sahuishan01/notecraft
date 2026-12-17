@@ -5,14 +5,18 @@ use crate::models::{
     UpsertShareInput,
 };
 use crate::quota::{calc_item_bytes, enforce_and_apply_quota, recalculate_user_usage};
-use crate::routes::auth::{generate_random_token, hash_share_token, AuthUser};
+use crate::routes::auth::{generate_random_token, hash_share_token, SessionContext};
+use crate::routes::workspaces::{
+    ensure_item_unlocked_tx, ensure_public_item_unlocked_tx, item_blocked_by_locked_workspaces,
+    locked_workspace_ids_for_session,
+};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::Utc;
 use serde_json::json;
 use sqlx::{QueryBuilder, Sqlite, SqlitePool, Transaction};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 fn build_fts_query(raw: &str) -> Option<String> {
@@ -119,9 +123,10 @@ async fn fetch_item_tx(
 
 pub async fn list_items(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Query(query): Query<ListItemsQuery>,
 ) -> Result<Json<Vec<Item>>, AppError> {
+    let user = &ctx.user;
     let fts_term = query.q.as_deref().and_then(build_fts_query);
 
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new("SELECT ");
@@ -171,15 +176,50 @@ pub async fn list_items(
 
     let _ = ITEM_SELECT_COLUMNS;
     let rows: Vec<ItemRow> = qb.build_query_as().fetch_all(&pool).await?;
-    let items: Result<Vec<Item>, _> = rows.into_iter().map(Item::try_from).collect();
-    Ok(Json(items?))
+    let raw_items: Vec<Item> = rows.into_iter().map(Item::try_from).collect::<Result<_, _>>()?;
+
+    let locked_ws = locked_workspace_ids_for_session(&pool, &ctx.token_hash).await?;
+    if locked_ws.is_empty() {
+        return Ok(Json(raw_items));
+    }
+
+    let mut parent_cache: HashMap<String, (String, Option<String>)> = raw_items
+        .iter()
+        .map(|it| (it.id.clone(), (it.item_type.clone(), it.parent_id.clone())))
+        .collect();
+
+    let mut visible = Vec::with_capacity(raw_items.len());
+    for mut item in raw_items {
+        if item.item_type == "workspace" {
+            if locked_ws.contains(&item.id) {
+                item.properties = json!({});
+                item.content = json!({});
+                item.search_text.clear();
+            }
+            visible.push(item);
+            continue;
+        }
+        if !item_blocked_by_locked_workspaces(
+            &pool,
+            item.parent_id.as_deref(),
+            &mut parent_cache,
+            &locked_ws,
+        )
+        .await?
+        {
+            visible.push(item);
+        }
+    }
+
+    Ok(Json(visible))
 }
 
 pub async fn create_item(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Json(input): Json<CreateItemInput>,
 ) -> Result<(StatusCode, Json<Item>), AppError> {
+    let user = &ctx.user;
     if input.item_type.trim().is_empty() {
         return Err(AppError::BadRequest("type cannot be empty".into()));
     }
@@ -200,6 +240,7 @@ pub async fn create_item(
                 "edit permission required on parent item".into(),
             ));
         }
+        ensure_item_unlocked_tx(&mut tx, pid, &ctx.token_hash).await?;
         parent_access.owner_id.unwrap_or_else(|| user.id.clone())
     } else {
         user.id.clone()
@@ -238,27 +279,30 @@ pub async fn create_item(
 
 pub async fn get_item(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<Json<Item>, AppError> {
     let mut tx = pool.begin().await?;
-    resolve_access_tx(&mut tx, &id, &user.id).await?;
-    let row = fetch_item_tx(&mut tx, &id, &user.id).await?;
+    resolve_access_tx(&mut tx, &id, &ctx.user.id).await?;
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
+    let row = fetch_item_tx(&mut tx, &id, &ctx.user.id).await?;
     tx.commit().await?;
     Ok(Json(Item::try_from(row)?))
 }
 
 pub async fn update_item(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
     Json(input): Json<UpdateItemInput>,
 ) -> Result<Json<Item>, AppError> {
+    let user = &ctx.user;
     let mut tx = pool.begin().await?;
     let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
     if access.access_role != "owner" && access.access_role != "edit" {
         return Err(AppError::Forbidden("read-only shared item".into()));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
 
     let existing: (String, Option<String>, String, String, String, i64, i64) = sqlx::query_as(
         "SELECT title, parent_id, properties_json, content_json, search_text, sort_order, is_archived FROM items WHERE id = ?",
@@ -296,6 +340,7 @@ pub async fn update_item(
                     "edit permission required on target parent".into(),
                 ));
             }
+            ensure_item_unlocked_tx(&mut tx, pid, &ctx.token_hash).await?;
             // Walk ancestors to block moving a folder inside its own descendant
             let mut cursor: Option<String> = Some(pid.clone());
             let mut visited = HashSet::new();
@@ -379,9 +424,10 @@ pub async fn update_item(
 pub async fn delete_item(
     State(pool): State<SqlitePool>,
     att_dir: Option<axum::extract::Extension<crate::routes::attachments::AttachmentsDir>>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
+    let user = &ctx.user;
     let mut tx = pool.begin().await?;
     let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
     let can_delete = access.access_role == "owner"
@@ -391,6 +437,7 @@ pub async fn delete_item(
             "only the owner can delete this item".into(),
         ));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
 
     let item_parent_row: Option<(Option<String>,)> =
         sqlx::query_as("SELECT parent_id FROM items WHERE id = ?")
@@ -441,16 +488,18 @@ pub async fn delete_item(
 
 pub async fn set_links(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
     Json(input): Json<SetLinksInput>,
 ) -> Result<StatusCode, AppError> {
+    let user = &ctx.user;
     let relation = input.relation.unwrap_or_else(|| "mentions".to_string());
     let mut tx = pool.begin().await?;
     let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
     if access.access_role != "owner" && access.access_role != "edit" {
         return Err(AppError::Forbidden("read-only shared item".into()));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
 
     sqlx::query("DELETE FROM item_links WHERE source_id = ? AND relation = ?")
         .bind(&id)
@@ -465,7 +514,11 @@ pub async fn set_links(
         .collect();
 
     for target_id in unique_targets {
-        if resolve_access_tx(&mut tx, &target_id, &user.id).await.is_ok() {
+        if resolve_access_tx(&mut tx, &target_id, &user.id).await.is_ok()
+            && ensure_item_unlocked_tx(&mut tx, &target_id, &ctx.token_hash)
+                .await
+                .is_ok()
+        {
             sqlx::query(
                 "INSERT OR IGNORE INTO item_links (source_id, target_id, relation) VALUES (?, ?, ?)",
             )
@@ -483,11 +536,13 @@ pub async fn set_links(
 
 pub async fn get_backlinks(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Item>>, AppError> {
+    let user = &ctx.user;
     let mut tx = pool.begin().await?;
     resolve_access_tx(&mut tx, &id, &user.id).await?;
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
     tx.commit().await?;
 
     let rows: Vec<ItemRow> = sqlx::query_as(
@@ -501,22 +556,45 @@ pub async fn get_backlinks(
     .fetch_all(&pool)
     .await?;
 
-    let items: Result<Vec<Item>, _> = rows.into_iter().map(Item::try_from).collect();
-    Ok(Json(items?))
+    let raw_items: Vec<Item> = rows.into_iter().map(Item::try_from).collect::<Result<_, _>>()?;
+    let locked_ws = locked_workspace_ids_for_session(&pool, &ctx.token_hash).await?;
+    if locked_ws.is_empty() {
+        return Ok(Json(raw_items));
+    }
+
+    let mut parent_cache = HashMap::new();
+    let mut visible = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        if item.item_type == "workspace" && locked_ws.contains(&item.id) {
+            continue;
+        }
+        if !item_blocked_by_locked_workspaces(
+            &pool,
+            item.parent_id.as_deref(),
+            &mut parent_cache,
+            &locked_ws,
+        )
+        .await?
+        {
+            visible.push(item);
+        }
+    }
+    Ok(Json(visible))
 }
 
 pub async fn list_shares(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ShareEntry>>, AppError> {
     let mut tx = pool.begin().await?;
-    let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
+    let access = resolve_access_tx(&mut tx, &id, &ctx.user.id).await?;
     if access.access_role != "owner" {
         return Err(AppError::Forbidden(
             "only the owner can manage sharing".into(),
         ));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
     tx.commit().await?;
 
     let rows: Vec<ShareEntry> = sqlx::query_as(
@@ -531,10 +609,11 @@ pub async fn list_shares(
 
 pub async fn upsert_share(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
     Json(input): Json<UpsertShareInput>,
 ) -> Result<StatusCode, AppError> {
+    let user = &ctx.user;
     if input.permission != "view" && input.permission != "edit" {
         return Err(AppError::BadRequest(
             "permission must be 'view' or 'edit'".into(),
@@ -551,6 +630,7 @@ pub async fn upsert_share(
             "only the owner can share this item".into(),
         ));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
 
     let target_exists: Option<(String,)> =
         sqlx::query_as("SELECT id FROM users WHERE id = ? AND is_active = 1")
@@ -579,16 +659,17 @@ pub async fn upsert_share(
 
 pub async fn delete_share(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path((id, target_user_id)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
     let mut tx = pool.begin().await?;
-    let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
+    let access = resolve_access_tx(&mut tx, &id, &ctx.user.id).await?;
     if access.access_role != "owner" {
         return Err(AppError::Forbidden(
             "only the owner can revoke sharing".into(),
         ));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
 
     sqlx::query("DELETE FROM item_shares WHERE item_id = ? AND shared_with_user_id = ?")
         .bind(&id)
@@ -602,16 +683,17 @@ pub async fn delete_share(
 
 pub async fn get_public_share_status(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<Json<PublicShareStatus>, AppError> {
     let mut tx = pool.begin().await?;
-    let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
+    let access = resolve_access_tx(&mut tx, &id, &ctx.user.id).await?;
     if access.access_role != "owner" {
         return Err(AppError::Forbidden(
             "only the owner can manage public links".into(),
         ));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
     tx.commit().await?;
 
     let row: Option<(i64,)> =
@@ -628,9 +710,10 @@ pub async fn get_public_share_status(
 
 pub async fn create_or_rotate_public_share(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<Json<CreatedPublicShare>, AppError> {
+    let user = &ctx.user;
     let mut tx = pool.begin().await?;
     let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
     if access.access_role != "owner" {
@@ -638,6 +721,7 @@ pub async fn create_or_rotate_public_share(
             "only the owner can create a public share link".into(),
         ));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
 
     let raw_token = generate_random_token();
     let token_hash = hash_share_token(&raw_token);
@@ -663,16 +747,17 @@ pub async fn create_or_rotate_public_share(
 
 pub async fn delete_public_share(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
     let mut tx = pool.begin().await?;
-    let access = resolve_access_tx(&mut tx, &id, &user.id).await?;
+    let access = resolve_access_tx(&mut tx, &id, &ctx.user.id).await?;
     if access.access_role != "owner" {
         return Err(AppError::Forbidden(
             "only the owner can revoke a public share link".into(),
         ));
     }
+    ensure_item_unlocked_tx(&mut tx, &id, &ctx.token_hash).await?;
 
     sqlx::query("DELETE FROM public_shares WHERE item_id = ?")
         .bind(&id)
@@ -686,6 +771,7 @@ pub async fn delete_public_share(
 /// Strictly isolated anonymous read-only endpoint:
 /// - Resolves SHA-256 token hash to a single item_id
 /// - Never leaks owner_id, usernames, backlinks, or unrelated items
+/// - Blocks items inside any locked workspace
 /// - If item is a 'database', returns ONLY its non-archived child 'record' rows
 pub async fn get_public_shared_item(
     State(pool): State<SqlitePool>,
@@ -696,16 +782,20 @@ pub async fn get_public_shared_item(
     }
 
     let token_hash = hash_share_token(&raw_token);
+    let mut tx = pool.begin().await?;
     let row: Option<(String, String, String, String, String, i64, i64)> = sqlx::query_as(
         "SELECT i.id, i.type, i.title, i.properties_json, i.content_json, i.created_at, i.updated_at FROM public_shares ps INNER JOIN items i ON i.id = ps.item_id WHERE ps.token_hash = ? AND i.is_archived = 0",
     )
     .bind(&token_hash)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some((id, item_type, title, props_json, content_json, created_at, updated_at)) = row else {
         return Err(AppError::NotFound);
     };
+
+    ensure_public_item_unlocked_tx(&mut tx, &id).await?;
+    tx.commit().await?;
 
     let records = if item_type == "database" {
         let child_rows: Vec<(String, String, String, String, String, i64, i64)> = sqlx::query_as(

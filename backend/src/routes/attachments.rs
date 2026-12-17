@@ -1,8 +1,9 @@
 use crate::error::AppError;
 use crate::models::{AttachmentMeta, AttachmentRow};
 use crate::quota::{enforce_and_apply_quota, recalculate_user_usage};
-use crate::routes::auth::{hash_share_token, AuthUser};
+use crate::routes::auth::{hash_share_token, SessionContext};
 use crate::routes::items::resolve_access_tx;
+use crate::routes::workspaces::{ensure_item_unlocked_tx, ensure_public_item_unlocked_tx};
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::http::header::{
@@ -265,10 +266,11 @@ async fn serve_attachment_file(
 pub async fn upload_attachment(
     State(pool): State<SqlitePool>,
     Extension(att_dir): Extension<AttachmentsDir>,
-    user: AuthUser,
+    ctx: SessionContext,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<AttachmentMeta>), AppError> {
+    let user = &ctx.user;
     if body.is_empty() {
         return Err(AppError::BadRequest("attachment body cannot be empty".into()));
     }
@@ -301,6 +303,7 @@ pub async fn upload_attachment(
                 "edit permission required on target item".into(),
             ));
         }
+        ensure_item_unlocked_tx(&mut tx, iid, &ctx.token_hash).await?;
         access.owner_id.unwrap_or_else(|| user.id.clone())
     } else {
         user.id.clone()
@@ -363,10 +366,11 @@ pub async fn upload_attachment(
 pub async fn get_attachment(
     State(pool): State<SqlitePool>,
     Extension(att_dir): Extension<AttachmentsDir>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let user = &ctx.user;
     let mut tx = pool.begin().await?;
     let row: Option<AttachmentRow> = sqlx::query_as(
         "SELECT id, owner_id, item_id, filename, mime_type, size_bytes, storage_path, created_at FROM attachments WHERE id = ?",
@@ -387,12 +391,17 @@ pub async fn get_attachment(
         false
     };
 
-    tx.commit().await?;
     if !allowed {
         return Err(AppError::Forbidden(
             "you do not have access to this attachment".into(),
         ));
     }
+
+    if let Some(ref iid) = att.item_id {
+        ensure_item_unlocked_tx(&mut tx, iid, &ctx.token_hash).await?;
+    }
+
+    tx.commit().await?;
 
     serve_attachment_file(&att, &att_dir.0, &headers, false).await
 }
@@ -408,6 +417,7 @@ pub async fn get_public_shared_attachment(
     }
 
     let token_hash = hash_share_token(&raw_token);
+    let mut tx = pool.begin().await?;
     let row: Option<AttachmentRow> = sqlx::query_as(
         "SELECT a.id, a.owner_id, a.item_id, a.filename, a.mime_type, a.size_bytes, a.storage_path, a.created_at \
          FROM public_shares ps \
@@ -417,23 +427,29 @@ pub async fn get_public_shared_attachment(
     )
     .bind(&token_hash)
     .bind(&att_id)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await?;
 
     let Some(att) = row else {
         return Err(AppError::NotFound);
     };
 
+    if let Some(ref iid) = att.item_id {
+        ensure_public_item_unlocked_tx(&mut tx, iid).await?;
+    }
+    tx.commit().await?;
+
     serve_attachment_file(&att, &att_dir.0, &headers, true).await
 }
 
 pub async fn list_item_attachments(
     State(pool): State<SqlitePool>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(item_id): Path<String>,
 ) -> Result<Json<Vec<AttachmentMeta>>, AppError> {
     let mut tx = pool.begin().await?;
-    resolve_access_tx(&mut tx, &item_id, &user.id).await?;
+    resolve_access_tx(&mut tx, &item_id, &ctx.user.id).await?;
+    ensure_item_unlocked_tx(&mut tx, &item_id, &ctx.token_hash).await?;
     tx.commit().await?;
 
     let rows: Vec<AttachmentRow> = sqlx::query_as(
@@ -449,9 +465,10 @@ pub async fn list_item_attachments(
 pub async fn delete_attachment(
     State(pool): State<SqlitePool>,
     Extension(att_dir): Extension<AttachmentsDir>,
-    user: AuthUser,
+    ctx: SessionContext,
     Path(id): Path<String>,
 ) -> Result<StatusCode, AppError> {
+    let user = &ctx.user;
     let mut tx = pool.begin().await?;
     let row: Option<AttachmentRow> = sqlx::query_as(
         "SELECT id, owner_id, item_id, filename, mime_type, size_bytes, storage_path, created_at FROM attachments WHERE id = ?",
@@ -479,6 +496,9 @@ pub async fn delete_attachment(
         return Err(AppError::Forbidden(
             "you do not have permission to delete this attachment".into(),
         ));
+    }
+    if let Some(ref iid) = att.item_id {
+        ensure_item_unlocked_tx(&mut tx, iid, &ctx.token_hash).await?;
     }
 
     sqlx::query("DELETE FROM attachments WHERE id = ?")

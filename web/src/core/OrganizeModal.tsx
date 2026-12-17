@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { Item, UpdateItemInput } from '../sdk';
+import { api, type WorkspaceLockStatus } from './api';
 import {
   buildItemMap,
   getItemAncestors,
@@ -14,16 +15,33 @@ import { Icon } from './icons';
 interface OrganizeModalProps {
   item: Item;
   allItems: Item[];
+  lockStatus?: WorkspaceLockStatus | null;
   onSave: (id: string, patch: UpdateItemInput) => Promise<void>;
+  onLockChanged?: (workspaceId: string) => Promise<void>;
+  onNotify?: (message: string, level?: 'info' | 'success' | 'error') => void;
   onClose: () => void;
 }
 
-export function OrganizeModal({ item, allItems, onSave, onClose }: OrganizeModalProps) {
+export function OrganizeModal({
+  item,
+  allItems,
+  lockStatus,
+  onSave,
+  onLockChanged,
+  onNotify,
+  onClose,
+}: OrganizeModalProps) {
   const [title, setTitle] = useState(item.title);
   const [parentId, setParentId] = useState<string>(item.parent_id ?? '');
   const [manualTags, setManualTags] = useState<string[]>(() => getManualTags(item));
   const [tagDraft, setTagDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [currentLockPassword, setCurrentLockPassword] = useState('');
+  const [newLockPassword, setNewLockPassword] = useState('');
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
+  const canManageWorkspaceLock =
+    item.type === 'workspace' && (item.access_role ?? 'owner') === 'owner';
 
   const itemsById = useMemo(() => buildItemMap(allItems), [allItems]);
   const moveTargets = useMemo(() => getValidParentTargets(allItems, item), [allItems, item]);
@@ -77,6 +95,57 @@ export function OrganizeModal({ item, allItems, onSave, onClose }: OrganizeModal
       onClose();
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSetOrUpdateLock = async () => {
+    setLockError(null);
+    if (newLockPassword.length < 4) {
+      setLockError('Workspace password must be at least 4 characters.');
+      return;
+    }
+    if (lockStatus?.is_locked && !currentLockPassword) {
+      setLockError('Enter your current workspace lock password or account login password.');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      await api.workspaces.setLock(
+        item.id,
+        newLockPassword,
+        lockStatus?.is_locked ? currentLockPassword : undefined,
+      );
+      setCurrentLockPassword('');
+      setNewLockPassword('');
+      await onLockChanged?.(item.id);
+      onNotify?.(
+        lockStatus?.is_locked ? 'Workspace lock password updated' : 'Workspace locked',
+        'success',
+      );
+    } catch (err) {
+      setLockError((err as Error).message);
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const handleRemoveLock = async () => {
+    setLockError(null);
+    if (!currentLockPassword) {
+      setLockError('Enter your current workspace lock password or account login password.');
+      return;
+    }
+    setLockBusy(true);
+    try {
+      await api.workspaces.removeLock(item.id, currentLockPassword);
+      setCurrentLockPassword('');
+      setNewLockPassword('');
+      await onLockChanged?.(item.id);
+      onNotify?.('Workspace lock removed', 'success');
+    } catch (err) {
+      setLockError((err as Error).message);
+    } finally {
+      setLockBusy(false);
     }
   };
 
@@ -204,6 +273,88 @@ export function OrganizeModal({ item, allItems, onSave, onClose }: OrganizeModal
             </button>
           </div>
         </form>
+
+        {canManageWorkspaceLock && (
+          <section className="nc-lock-panel" aria-label="Workspace lock management">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <span className="nc-section-label">Workspace Lock (Server-Verified)</span>
+              <span className="nc-pill">
+                <Icon
+                  name={lockStatus?.is_locked && !lockStatus.is_unlocked ? 'lock' : 'unlock'}
+                  size={12}
+                />
+                <span>
+                  {lockStatus?.is_locked
+                    ? lockStatus.is_unlocked
+                      ? 'Unlocked for session'
+                      : 'Locked'
+                    : 'Not locked'}
+                </span>
+              </span>
+            </div>
+
+            {lockStatus?.is_locked && (
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <span className="nc-mono-meta">
+                  Current workspace lock password (or owner account login password to recover)
+                </span>
+                <input
+                  type="password"
+                  className="nc-input"
+                  aria-label="Current workspace lock or account password"
+                  placeholder="Current lock or account password"
+                  value={currentLockPassword}
+                  onChange={(e) => setCurrentLockPassword(e.target.value)}
+                />
+              </label>
+            )}
+
+            <label style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <span className="nc-mono-meta">
+                {lockStatus?.is_locked ? 'New workspace lock password' : 'Workspace lock password'}
+              </span>
+              <input
+                type="password"
+                className="nc-input"
+                aria-label="New workspace lock password"
+                placeholder="At least 4 characters (distinct per workspace)"
+                value={newLockPassword}
+                onChange={(e) => setNewLockPassword(e.target.value)}
+              />
+            </label>
+
+            {lockError && (
+              <div style={{ color: 'var(--nc-danger)', fontSize: '12.5px' }} role="alert">
+                {lockError}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'flex-end' }}>
+              {lockStatus?.is_locked && (
+                <button
+                  type="button"
+                  className="nc-btn nc-btn-danger"
+                  disabled={lockBusy}
+                  onClick={() => void handleRemoveLock()}
+                >
+                  Remove Lock
+                </button>
+              )}
+              <button
+                type="button"
+                className="nc-btn nc-btn-primary"
+                disabled={lockBusy}
+                onClick={() => void handleSetOrUpdateLock()}
+              >
+                {lockBusy
+                  ? 'Saving...'
+                  : lockStatus?.is_locked
+                    ? 'Update Lock Password'
+                    : 'Enable Workspace Lock'}
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

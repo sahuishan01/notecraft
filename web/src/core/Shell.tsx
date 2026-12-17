@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
 import type { Item, UpdateItemInput } from '../sdk';
-import { api, formatBytes, type AuthUser } from './api';
+import { api, formatBytes, type AuthUser, type WorkspaceLockStatus } from './api';
 import { AuthGate } from './AuthGate';
 import { CommandPalette } from './CommandPalette';
 import { FolderView } from './FolderView';
@@ -68,6 +68,7 @@ function AuthenticatedShell() {
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [workspaceDraft, setWorkspaceDraft] = useState('');
+  const [workspaceLocks, setWorkspaceLocks] = useState<Record<string, WorkspaceLockStatus>>({});
   const [organizeItemId, setOrganizeItemId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | 'root' | null>(null);
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
@@ -176,19 +177,39 @@ function AuthenticatedShell() {
     }
   }, []);
 
-  const loadWorkspace = useCallback(async () => {
+  const applyWorkspaceLocks = useCallback((list: WorkspaceLockStatus[]) => {
+    const map: Record<string, WorkspaceLockStatus> = {};
+    for (const entry of list) {
+      map[entry.workspace_id] = entry;
+    }
+    setWorkspaceLocks(map);
+  }, []);
+
+  const loadWorkspace = useCallback(async (preferredActiveId?: unknown) => {
     setLoading(true);
     try {
-      const [remotePlugins, fetchedItems] = await Promise.all([
+      const [remotePlugins, fetchedItems, fetchedLocks] = await Promise.all([
         api.plugins.list(),
         api.items.list(),
+        api.workspaces.locks().catch(() => [] as WorkspaceLockStatus[]),
       ]);
       host.initAll(remotePlugins);
       setItems(fetchedItems);
+      applyWorkspaceLocks(fetchedLocks);
       const firstRoot =
         fetchedItems.find((i) => i.type !== 'record' && !isContainerType(i.type)) ??
         fetchedItems.find((i) => i.type !== 'record');
-      if (firstRoot) setActiveId(firstRoot.id);
+      const requestedId = typeof preferredActiveId === 'string' ? preferredActiveId : undefined;
+      if (requestedId && fetchedItems.some((i) => i.id === requestedId)) {
+        setActiveId(requestedId);
+      } else {
+        setActiveId((prev) => {
+          if (prev && fetchedItems.some((i) => i.id === prev)) {
+            return prev;
+          }
+          return firstRoot ? firstRoot.id : null;
+        });
+      }
 
       const win = window as Window & { __notecraftPendingAction?: string };
       const params = new URLSearchParams(window.location.search);
@@ -210,7 +231,7 @@ function AuthenticatedShell() {
     } finally {
       setLoading(false);
     }
-  }, [host, notify, runShortcutAction]);
+  }, [applyWorkspaceLocks, host, notify, runShortcutAction]);
 
   useEffect(() => {
     if (loading || !user) return;
@@ -269,6 +290,7 @@ function AuthenticatedShell() {
     const unsubPalette = host.events.on('ui:open-command-palette', () => setPaletteOpen(true));
     const onUnauthorized = () => {
       setUser(null);
+      setWorkspaceLocks({});
       setNeedsSetup(false);
     };
     window.addEventListener('notecraft:unauthorized', onUnauthorized);
@@ -454,6 +476,7 @@ function AuthenticatedShell() {
     await api.auth.logout();
     setUser(null);
     setItems([]);
+    setWorkspaceLocks({});
     setActiveId(null);
     setNeedsSetup(false);
   };
@@ -493,6 +516,34 @@ function AuthenticatedShell() {
       return next;
     });
   };
+
+  const handleUnlockWorkspace = async (workspaceId: string, password: string, recovery: boolean) => {
+    await api.workspaces.unlock(workspaceId, password, recovery);
+    await loadWorkspace(workspaceId);
+    notify('Workspace unlocked', 'success');
+  };
+
+  const handleRelockWorkspace = async (workspaceId: string) => {
+    await api.workspaces.relock(workspaceId);
+    await loadWorkspace(workspaceId);
+    notify('Workspace locked', 'info');
+  };
+
+  const handleRelockAll = async () => {
+    await api.workspaces.relockAll();
+    const targetWsId =
+      activeWorkspaceId !== 'all'
+        ? activeWorkspaceId
+        : activeItem?.type === 'workspace'
+          ? activeItem.id
+          : undefined;
+    await loadWorkspace(targetWsId);
+    notify('All protected workspaces relocked', 'info');
+  };
+
+  const hasUnlockedProtectedWorkspace = Object.values(workspaceLocks).some(
+    (w) => w.is_locked && w.is_unlocked,
+  );
 
   const renderSidebarRow = (
     item: Item,
@@ -575,6 +626,19 @@ function AuthenticatedShell() {
         >
           <Icon name={iconName} size={15} />
           <span className="nc-nav-item-title">{item.title || 'Untitled'}</span>
+          {item.type === 'workspace' && workspaceLocks[item.id]?.is_locked && (
+            <span
+              className="nc-ws-lock-badge"
+              title={workspaceLocks[item.id]?.is_unlocked ? 'Workspace unlocked for session' : 'Workspace locked'}
+              aria-label={
+                workspaceLocks[item.id]?.is_unlocked
+                  ? `${item.title} unlocked`
+                  : `${item.title} locked`
+              }
+            >
+              <Icon name={workspaceLocks[item.id]?.is_unlocked ? 'unlock' : 'lock'} size={12} />
+            </span>
+          )}
           {tags.length > 0 && navMode === 'folders' && (
             <span className="nc-nav-subtag">#{tags[0]}</span>
           )}
@@ -769,15 +833,38 @@ function AuthenticatedShell() {
               aria-label="Active workspace"
               style={{ flex: 1, fontSize: '12.5px', padding: '5px 8px' }}
               value={activeWorkspaceId}
-              onChange={(e) => setActiveWorkspaceId(e.target.value as string | 'all')}
+              onChange={(e) => {
+                const next = e.target.value as string | 'all';
+                setActiveWorkspaceId(next);
+                if (next !== 'all' && workspaceLocks[next]?.is_locked && !workspaceLocks[next].is_unlocked) {
+                  setActiveId(next);
+                }
+              }}
             >
               <option value="all">All Workspaces</option>
               {workspaces.map((ws) => (
                 <option key={ws.id} value={ws.id}>
                   {ws.title || 'Untitled Workspace'}
+                  {workspaceLocks[ws.id]?.is_locked
+                    ? workspaceLocks[ws.id]?.is_unlocked
+                      ? ' (Unlocked)'
+                      : ' (Locked)'
+                    : ''}
                 </option>
               ))}
             </select>
+            {hasUnlockedProtectedWorkspace && (
+              <button
+                type="button"
+                className="nc-icon-btn"
+                style={{ width: '30px', height: '30px' }}
+                aria-label="Relock all workspaces"
+                title="Relock all unlocked workspaces"
+                onClick={() => void handleRelockAll()}
+              >
+                <Icon name="lock" size={14} />
+              </button>
+            )}
             <button
               type="button"
               className="nc-icon-btn"
@@ -1098,10 +1185,15 @@ function AuthenticatedShell() {
               childrenItems={rootItems.filter((c) => c.parent_id === activeItem.id)}
               itemTypes={itemTypes}
               readOnly={isReadOnly}
+              lockStatus={
+                activeItem.type === 'workspace' ? (workspaceLocks[activeItem.id] ?? null) : null
+              }
               getIcon={(type) => host.getItemType(type)?.icon ?? 'note'}
               onOpenItem={(id) => setActiveId(id)}
               onCreateChild={(type, parentId) => void handleCreateItem(type, parentId)}
               onOrganize={(target) => setOrganizeItemId(target.id)}
+              onUnlockWorkspace={handleUnlockWorkspace}
+              onRelockWorkspace={handleRelockWorkspace}
             />
           ) : activeTypeReg ? (
             <activeTypeReg.Editor
@@ -1221,9 +1313,16 @@ function AuthenticatedShell() {
         <OrganizeModal
           item={organizeTarget}
           allItems={rootItems}
+          lockStatus={
+            organizeTarget.type === 'workspace' ? (workspaceLocks[organizeTarget.id] ?? null) : null
+          }
           onSave={async (id, patch) => {
             await scopedHost.items.update(id, patch);
           }}
+          onLockChanged={async (wsId) => {
+            await loadWorkspace(wsId);
+          }}
+          onNotify={notify}
           onClose={() => setOrganizeItemId(null)}
         />
       )}

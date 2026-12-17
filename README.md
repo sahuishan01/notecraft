@@ -1,6 +1,6 @@
 # NoteCraft
 
-A lightweight, self-hosted, **plugin-first** note and knowledge workspace built with **Rust (Axum + SQLite FTS5)**, **React + TypeScript + Vite**, and a **hardened Android client** (`com.notecraft.app`).
+A lightweight, self-hosted, **plugin-first** note and knowledge workspace built with **Rust (Axum + SQLite FTS5)**, **React + TypeScript + Vite**, a **hardened Android client** (`com.notecraft.app`), and an ultra-minimal **Pure Win32 + WinHTTP Windows desktop companion** (`desktop/`).
 
 Every workspace capability lives inside an isolated plugin on top of the frozen SDK (`web/src/sdk/types.ts`) and unified item storage:
 
@@ -20,6 +20,16 @@ Every workspace capability lives inside an isolated plugin on top of the frozen 
 - **Sharing**:
   - **Workspace Users**: Share items with `Can View` or `Can Edit` permissions (databases inherit access to child rows).
   - **Anonymous Read-Only Links (`/share/<token>`)**: SHA-256 hashed tokens exposing only the shared item and its own attachments in read-only mode with zero leakage of other workspace data.
+
+## Windows Desktop Client & Workspace Locks
+
+The repository includes an ultra-lightweight **Pure Win32 + WinHTTP** desktop application (`desktop/`) with zero webview or async-runtime overhead:
+
+- **System Tray & Balloon Notifications**: Quick access to new notes, Daily Notes, Sticky Pads, Browser jump, Workspace Unlock/Relock, and update alerts with automatic working-set memory trimming.
+- **Desktop Quick Widget**: Draggable rounded dark-slate widget card with customizable quick actions and an **Always on Top** toggle.
+- **Always-on-Top Sticky Pads**: Resizable sticky note windows synced cleanly with NoteCraft TipTap documents (`EditablePlain` two-way sync for plain/list/task/heading/tag notes; safe **read-only preview + Open in Browser** guard for rich callout/table/diagram/math/attachment notes). Sticky memory buffers are wiped automatically on workspace lock/relock.
+- **Server-Verified Workspace Locks**: Per-workspace Argon2id passwords enforced across Web, Android, and Windows Desktop (`423 Locked`), with **owner account login password recovery fallback** (`PUT`/`DELETE .../lock`, `POST .../unlock` with `recovery`). Session credentials are protected at rest via Windows DPAPI (`%LOCALAPPDATA%\NoteCraft\vault.dpapi`).
+- **Installer, Autostart & OTA Updates**: Per-user Inno Setup installer (`desktop/installer/notecraft-setup.iss`) with `"Start on Windows boot"` (`HKCU\...\Run`) synced to the tray menu, plus SHA-256 verified Windows OTA via `/api/v1/app/update?platform=windows`.
 
 ## Android Client & OTA Updates
 
@@ -59,6 +69,7 @@ Maps `127.0.0.1:8150` on the host and mounts `./data` to `/data` (`DATABASE_URL`
 | `UPDATE_MODE` | DB config (`github_releases`) | Optional override: `github_releases`, `manual`, or `disabled` |
 | `UPDATE_GITHUB_REPO` | DB config (`sahuishan01/notecraft`) | GitHub `<owner>/<repo>` for OTA release checks |
 | `UPDATE_TAG_PREFIX` | DB config (`android-v`) | Git tag prefix parsed for Android OTA releases |
+| `DESKTOP_UPDATE_TAG_PREFIX` | DB config (`desktop-v`) | Git tag prefix parsed for Windows Desktop OTA releases |
 
 ## Documentation
 
@@ -76,6 +87,9 @@ cd backend && cargo clippy -- -D warnings && cargo test
 
 # Frontend
 cd ../web && npm run typecheck && npm test -- --run && npm run build
+
+# Desktop Companion (core unit tests on Linux; full Win32 target check & Windows CI release)
+cd ../desktop && cargo clippy -- -D warnings && cargo test
 
 # Android
 cd ../android && JAVA_TOOL_OPTIONS="-Djava.net.preferIPv4Stack=true" \

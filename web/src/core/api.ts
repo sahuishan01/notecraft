@@ -87,6 +87,23 @@ export interface AppUpdateConfig {
   mandatory: boolean;
 }
 
+export interface WorkspaceLockStatus {
+  workspace_id: string;
+  title: string;
+  is_owner: boolean;
+  is_locked: boolean;
+  is_unlocked: boolean;
+  unlocked_until: number | null;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -117,7 +134,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // keep default status error
     }
-    throw new Error(message);
+    throw new ApiError(res.status, message);
   }
 
   if (res.status === 204) {
@@ -280,6 +297,37 @@ export const api = {
       return request<PublicSharedItemResponse>(
         `/api/v1/public/items/${encodeURIComponent(token)}`,
       );
+    },
+  },
+  workspaces: {
+    locks(): Promise<WorkspaceLockStatus[]> {
+      return request<WorkspaceLockStatus[]>('/api/v1/workspaces/locks');
+    },
+    setLock(id: string, password: string, current_password?: string): Promise<WorkspaceLockStatus> {
+      return request<WorkspaceLockStatus>(`/api/v1/workspaces/${encodeURIComponent(id)}/lock`, {
+        method: 'PUT',
+        body: JSON.stringify({ password, ...(current_password ? { current_password } : {}) }),
+      });
+    },
+    removeLock(id: string, current_password: string): Promise<void> {
+      return request<void>(`/api/v1/workspaces/${encodeURIComponent(id)}/lock`, {
+        method: 'DELETE',
+        body: JSON.stringify({ current_password }),
+      });
+    },
+    unlock(id: string, password: string, recovery = false): Promise<WorkspaceLockStatus> {
+      return request<WorkspaceLockStatus>(`/api/v1/workspaces/${encodeURIComponent(id)}/unlock`, {
+        method: 'POST',
+        body: JSON.stringify({ password, recovery }),
+      });
+    },
+    relock(id: string): Promise<void> {
+      return request<void>(`/api/v1/workspaces/${encodeURIComponent(id)}/relock`, {
+        method: 'POST',
+      });
+    },
+    relockAll(): Promise<void> {
+      return request<void>('/api/v1/workspaces/relock-all', { method: 'POST' });
     },
   },
   plugins: {

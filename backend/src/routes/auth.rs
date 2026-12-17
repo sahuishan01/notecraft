@@ -55,6 +55,20 @@ impl From<AuthUserRow> for AuthUser {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionContext {
+    pub user: AuthUser,
+    pub token_hash: String,
+    pub session_expires_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DesktopSessionResponse {
+    #[serde(flatten)]
+    pub user: AuthUser,
+    pub token: String,
+}
+
 pub struct AdminUser(pub AuthUser);
 
 #[derive(Debug, Serialize)]
@@ -89,6 +103,15 @@ pub fn hash_password(password: &str) -> Result<String, AppError> {
         .map_err(|e| AppError::BadRequest(format!("hashing failed: {e}")))
 }
 
+pub fn verify_password_hash(password: &str, hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
 pub fn hash_share_token(raw_token: &str) -> String {
     hash_session_token(raw_token)
 }
@@ -97,7 +120,7 @@ pub fn generate_random_token() -> String {
     generate_session_token()
 }
 
-fn hash_session_token(raw_token: &str) -> String {
+pub(crate) fn hash_session_token(raw_token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(raw_token.as_bytes());
     hex::encode(hasher.finalize())
@@ -142,25 +165,73 @@ fn build_session_cookie(raw_token: &str, max_age_secs: i64) -> String {
     )
 }
 
-async fn lookup_user_by_headers(
+#[derive(Debug, Clone, FromRow)]
+struct SessionLookupRow {
+    id: String,
+    username: String,
+    role: String,
+    is_active: i64,
+    quota_bytes: i64,
+    used_bytes: i64,
+    token_hash: String,
+    expires_at: i64,
+}
+
+async fn lookup_session_by_headers(
     pool: &SqlitePool,
     headers: &HeaderMap,
-) -> Result<Option<AuthUser>, sqlx::Error> {
+) -> Result<Option<SessionContext>, sqlx::Error> {
     let Some(raw_token) = extract_token_from_headers(headers) else {
         return Ok(None);
     };
     let token_hash = hash_session_token(&raw_token);
     let now = Utc::now().timestamp_millis();
 
-    let row: Option<AuthUserRow> = sqlx::query_as(
-        "SELECT u.id, u.username, u.role, u.is_active, u.quota_bytes, u.used_bytes FROM sessions s INNER JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1",
+    let row: Option<SessionLookupRow> = sqlx::query_as(
+        "SELECT u.id, u.username, u.role, u.is_active, u.quota_bytes, u.used_bytes, s.token_hash, s.expires_at FROM sessions s INNER JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1",
     )
     .bind(&token_hash)
     .bind(now)
     .fetch_optional(pool)
     .await?;
 
-    Ok(row.map(AuthUser::from))
+    Ok(row.map(|r| SessionContext {
+        user: AuthUser {
+            id: r.id,
+            username: r.username,
+            role: r.role,
+            is_active: r.is_active != 0,
+            quota_bytes: r.quota_bytes,
+            used_bytes: r.used_bytes,
+        },
+        token_hash: r.token_hash,
+        session_expires_at: r.expires_at,
+    }))
+}
+
+async fn lookup_user_by_headers(
+    pool: &SqlitePool,
+    headers: &HeaderMap,
+) -> Result<Option<AuthUser>, sqlx::Error> {
+    Ok(lookup_session_by_headers(pool, headers)
+        .await?
+        .map(|ctx| ctx.user))
+}
+
+impl FromRequestParts<SqlitePool> for SessionContext {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SqlitePool,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(ctx) = parts.extensions.get::<SessionContext>() {
+            return Ok(ctx.clone());
+        }
+        lookup_session_by_headers(state, &parts.headers)
+            .await?
+            .ok_or(AppError::Unauthorized)
+    }
 }
 
 impl FromRequestParts<SqlitePool> for AuthUser {
@@ -173,9 +244,7 @@ impl FromRequestParts<SqlitePool> for AuthUser {
         if let Some(user) = parts.extensions.get::<AuthUser>() {
             return Ok(user.clone());
         }
-        lookup_user_by_headers(state, &parts.headers)
-            .await?
-            .ok_or(AppError::Unauthorized)
+        Ok(SessionContext::from_request_parts(parts, state).await?.user)
     }
 }
 
@@ -199,10 +268,11 @@ pub async fn require_auth(
     mut req: Request<Body>,
     next: Next,
 ) -> Result<Response, AppError> {
-    let user = lookup_user_by_headers(&pool, req.headers())
+    let ctx = lookup_session_by_headers(&pool, req.headers())
         .await?
         .ok_or(AppError::Unauthorized)?;
-    req.extensions_mut().insert(user);
+    req.extensions_mut().insert(ctx.user.clone());
+    req.extensions_mut().insert(ctx);
     Ok(next.run(req).await)
 }
 
@@ -246,8 +316,16 @@ pub async fn me(
     }))
 }
 
+fn is_desktop_client(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-client-mode")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("desktop"))
+}
+
 pub async fn register(
     State(pool): State<SqlitePool>,
+    headers: HeaderMap,
     Json(input): Json<AuthCredentials>,
 ) -> Result<Response, AppError> {
     let username = input.username.trim().to_string();
@@ -300,18 +378,26 @@ pub async fn register(
 
     let raw_token = create_session(&pool, &user_id).await?;
     let cookie = build_session_cookie(&raw_token, SESSION_TTL_SECS);
-    let mut res = (
-        StatusCode::CREATED,
-        Json(AuthUser {
-            id: user_id,
-            username,
-            role,
-            is_active: true,
-            quota_bytes: DEFAULT_QUOTA_BYTES,
-            used_bytes: 0,
-        }),
-    )
-        .into_response();
+    let user = AuthUser {
+        id: user_id,
+        username,
+        role,
+        is_active: true,
+        quota_bytes: DEFAULT_QUOTA_BYTES,
+        used_bytes: 0,
+    };
+    let mut res = if is_desktop_client(&headers) {
+        (
+            StatusCode::CREATED,
+            Json(DesktopSessionResponse {
+                user,
+                token: raw_token,
+            }),
+        )
+            .into_response()
+    } else {
+        (StatusCode::CREATED, Json(user)).into_response()
+    };
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         res.headers_mut().insert(SET_COOKIE, val);
     }
@@ -320,6 +406,7 @@ pub async fn register(
 
 pub async fn login(
     State(pool): State<SqlitePool>,
+    headers: HeaderMap,
     Json(input): Json<AuthCredentials>,
 ) -> Result<Response, AppError> {
     let username = input.username.trim();
@@ -356,7 +443,18 @@ pub async fn login(
     let user = AuthUser::from(user_row);
     let raw_token = create_session(&pool, &user.id).await?;
     let cookie = build_session_cookie(&raw_token, SESSION_TTL_SECS);
-    let mut res = (StatusCode::OK, Json(user)).into_response();
+    let mut res = if is_desktop_client(&headers) {
+        (
+            StatusCode::OK,
+            Json(DesktopSessionResponse {
+                user,
+                token: raw_token,
+            }),
+        )
+            .into_response()
+    } else {
+        (StatusCode::OK, Json(user)).into_response()
+    };
     if let Ok(val) = HeaderValue::from_str(&cookie) {
         res.headers_mut().insert(SET_COOKIE, val);
     }

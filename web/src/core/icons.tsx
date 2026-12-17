@@ -22,6 +22,7 @@ export type IconName =
   | 'panelRight'
   | 'panelLeft'
   | 'lock'
+  | 'unlock'
   | 'settings'
   | 'upload'
   | 'download'
@@ -60,6 +61,7 @@ const KNOWN_ICONS: Set<string> = new Set([
   'panelRight',
   'panelLeft',
   'lock',
+  'unlock',
   'settings',
   'upload',
   'download',
@@ -235,6 +237,13 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
         <svg {...common}>
           <rect x="3" y="11" width="18" height="11" rx="2" />
           <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        </svg>
+      );
+    case 'unlock':
+      return (
+        <svg {...common}>
+          <rect x="3" y="11" width="18" height="11" rx="2" />
+          <path d="M7 11V7a5 5 0 0 1 9.9-1" />
         </svg>
       );
     case 'settings':

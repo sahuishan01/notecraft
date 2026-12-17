@@ -91,6 +91,24 @@ pub fn build_router_with_attachments(
                 .post(routes::items::create_or_rotate_public_share)
                 .delete(routes::items::delete_public_share),
         )
+        .route("/workspaces/locks", get(routes::workspaces::list_workspace_locks))
+        .route(
+            "/workspaces/relock-all",
+            post(routes::workspaces::relock_all_workspaces),
+        )
+        .route(
+            "/workspaces/{id}/lock",
+            put(routes::workspaces::set_workspace_lock)
+                .delete(routes::workspaces::remove_workspace_lock),
+        )
+        .route(
+            "/workspaces/{id}/unlock",
+            post(routes::workspaces::unlock_workspace),
+        )
+        .route(
+            "/workspaces/{id}/relock",
+            post(routes::workspaces::relock_workspace),
+        )
         .merge(attachment_upload)
         .route(
             "/attachments/{id}",

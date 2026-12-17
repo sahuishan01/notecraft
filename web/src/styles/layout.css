@@ -1531,3 +1531,24 @@
   font-size: 10.5px;
   color: var(--nc-text-muted);
 }
+
+.nc-lock-panel {
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--nc-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nc-ws-lock-badge {
+  display: inline-flex;
+  align-items: center;
+  color: var(--nc-text-muted);
+  flex-shrink: 0;
+}
+
+.nc-workspace-unlock-card {
+  padding: 20px;
+  margin-top: 8px;
+}
