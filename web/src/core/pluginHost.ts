@@ -35,6 +35,8 @@ export class PluginHost {
   private subscribers = new Set<() => void>();
   private notifyHandler: (msg: string, level: 'info' | 'success' | 'error') => void;
   private openItemHandler: (id: string) => void;
+  private defaultParentResolver: () => string | null = () => null;
+  private itemScopeFilter: ((pluginId: string, item: Item, allItems: Item[]) => boolean) | null = null;
 
   constructor(
     definitions: PluginDefinition[],
@@ -61,6 +63,14 @@ export class PluginHost {
   }): void {
     this.notifyHandler = handlers.onNotify;
     this.openItemHandler = handlers.onOpenItem;
+  }
+
+  setWorkspaceResolvers(resolvers: {
+    resolveDefaultParent: () => string | null;
+    filterItemForPlugin?: ((pluginId: string, item: Item, allItems: Item[]) => boolean) | null;
+  }): void {
+    this.defaultParentResolver = resolvers.resolveDefaultParent;
+    this.itemScopeFilter = resolvers.filterItemForPlugin ?? null;
   }
 
   subscribe(listener: () => void): () => void {
@@ -170,10 +180,22 @@ export class PluginHost {
     const hostEvents = this.events;
     return {
       items: {
-        list: (params) => api.items.list(params),
+        list: async (params) => {
+          const all = await api.items.list(params);
+          if (!this.itemScopeFilter || pluginId !== 'plugin-daily-notes') {
+            return all;
+          }
+          const fullList = params ? await api.items.list() : all;
+          return all.filter((item) => this.itemScopeFilter?.(pluginId, item, fullList) ?? true);
+        },
         get: (id) => api.items.get(id),
         create: async (input: CreateItemInput): Promise<Item> => {
-          const created = await api.items.create(input);
+          const effectiveInput =
+            input.type !== 'workspace' &&
+            (input.parent_id === undefined || input.parent_id === null)
+              ? { ...input, parent_id: this.defaultParentResolver() }
+              : input;
+          const created = await api.items.create(effectiveInput);
           hostEvents.emit('item:created', { item: created });
           return created;
         },

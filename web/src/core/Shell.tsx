@@ -27,6 +27,21 @@ import { useTheme, useWorkspacePreferences } from './theme';
 import { useAutoReloadOnWebUpdate } from './webUpdater';
 import { builtInPlugins } from '../plugins/registry';
 
+const ACTIVE_WORKSPACE_STORAGE_KEY = 'notecraft-active-workspace';
+
+function getWorkspaceIdForItem(itemsById: Map<string, Item>, item: Item | null): string | null {
+  if (!item) return null;
+  let cursor: Item | undefined = item;
+  const visited = new Set<string>();
+  for (let i = 0; i < 32 && cursor; i++) {
+    if (cursor.type === 'workspace') return cursor.id;
+    if (!cursor.parent_id || visited.has(cursor.id)) break;
+    visited.add(cursor.id);
+    cursor = itemsById.get(cursor.parent_id);
+  }
+  return null;
+}
+
 function getPublicShareToken(): string | null {
   const path = window.location.pathname;
   if (!path.startsWith('/share/')) return null;
@@ -63,7 +78,13 @@ function AuthenticatedShell() {
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | 'all'>('all');
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | 'all'>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY) || 'all';
+    } catch {
+      return 'all';
+    }
+  });
   const [navMode, setNavMode] = useState<'folders' | 'tags'>('folders');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
@@ -77,8 +98,10 @@ function AuthenticatedShell() {
   const leftDrawerRef = useRef<HTMLElement | null>(null);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
-  const activeWorkspaceRef = useRef<string | 'all'>('all');
+  const activeWorkspaceRef = useRef<string | 'all'>(activeWorkspaceId);
   const activeItemRef = useRef<Item | null>(null);
+  const resolveTargetWorkspaceRef = useRef<() => string | null>(() => null);
+  const resolveDefaultParentRef = useRef<(type: string) => string | null>(() => null);
   activeWorkspaceRef.current = activeWorkspaceId;
 
   if (!dragTrackerRef.current) {
@@ -94,12 +117,18 @@ function AuthenticatedShell() {
   }, []);
 
   const runShortcutAction = useCallback(
-    async (rawAction: string | null | undefined, fallbackItem: Item | null) => {
+    async (
+      rawAction: string | null | undefined,
+      fallbackItem: Item | null,
+      overrideWorkspaceId?: string | null,
+    ) => {
       const action = rawAction?.trim().toLowerCase();
       if (!action) return;
       const scoped = host.createScopedHost('core-shell');
-      const wsId = activeWorkspaceRef.current;
-      const defaultParent = wsId === 'all' ? null : wsId;
+      const wsFromRef =
+        activeWorkspaceRef.current !== 'all' ? activeWorkspaceRef.current : null;
+      const targetWs = overrideWorkspaceId ?? wsFromRef ?? resolveTargetWorkspaceRef.current();
+      const defaultParent = overrideWorkspaceId ?? resolveDefaultParentRef.current('note') ?? targetWs;
       if (action === 'open') {
         setPaletteOpen(false);
         return;
@@ -126,7 +155,7 @@ function AuthenticatedShell() {
         const created = await scoped.items.create({
           type: 'folder',
           title: 'New Folder',
-          parent_id: defaultParent ?? undefined,
+          parent_id: defaultParent ?? targetWs ?? undefined,
           content: {},
           search_text: 'New Folder',
         });
@@ -214,16 +243,80 @@ function AuthenticatedShell() {
       const win = window as Window & { __notecraftPendingAction?: string };
       const params = new URLSearchParams(window.location.search);
       const urlAction = params.get('action');
+      const urlWorkspace = params.get('workspace');
+      const urlItem = params.get('item');
       const queuedAction = win.__notecraftPendingAction;
-      if (urlAction) {
+      if (urlAction || urlWorkspace || urlItem) {
         window.history.replaceState({}, '', window.location.pathname || '/');
       }
       if (queuedAction) {
         delete win.__notecraftPendingAction;
       }
+
+      const validWs = (candidate: string | null | undefined): string | null => {
+        if (!candidate || candidate === 'all') return null;
+        return fetchedItems.some((i) => i.id === candidate && i.type === 'workspace')
+          ? candidate
+          : null;
+      };
+
+      const lockMap = new Map(fetchedLocks.map((l) => [l.workspace_id, l]));
+      const fetchedWorkspaces = fetchedItems
+        .filter((i) => i.type === 'workspace' && (i.access_role ?? 'owner') === 'owner')
+        .sort((a, b) => a.title.localeCompare(b.title));
+      const fallbackWs =
+        fetchedWorkspaces.find((w) => {
+          const st = lockMap.get(w.id);
+          return !st?.is_locked || st.is_unlocked;
+        }) ??
+        fetchedWorkspaces[0] ??
+        null;
+
+      const pickedWs = validWs(urlWorkspace);
+      const effectiveWsForLaunch =
+        pickedWs ??
+        validWs(activeWorkspaceRef.current) ??
+        fallbackWs?.id ??
+        null;
+
+      if (pickedWs) {
+        setActiveWorkspaceId(pickedWs);
+        activeWorkspaceRef.current = pickedWs;
+        try {
+          localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, pickedWs);
+        } catch {
+          // ignore storage errors
+        }
+        const byId = buildItemMap(fetchedItems);
+        if (!urlItem) {
+          const firstInWs =
+            fetchedItems.find(
+              (i) =>
+                i.type !== 'record' &&
+                !isContainerType(i.type) &&
+                getWorkspaceIdForItem(byId, i) === pickedWs,
+            ) ?? fetchedItems.find((i) => i.id === pickedWs);
+          if (firstInWs) setActiveId(firstInWs.id);
+        }
+      } else {
+        setActiveWorkspaceId((prev) => {
+          if (prev === 'all' || validWs(prev)) return prev;
+          try {
+            localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, 'all');
+          } catch {
+            // ignore storage errors
+          }
+          return 'all';
+        });
+      }
+
+      if (urlItem && fetchedItems.some((i) => i.id === urlItem)) {
+        setActiveId(urlItem);
+      }
+
       const pendingAction = urlAction || queuedAction;
       if (pendingAction) {
-        await runShortcutAction(pendingAction, firstRoot ?? null);
+        await runShortcutAction(pendingAction, firstRoot ?? null, effectiveWsForLaunch);
       }
     } catch (err) {
       notify(`Init failed: ${(err as Error).message}`, 'error');
@@ -357,23 +450,81 @@ function AuthenticatedShell() {
   const isReadOnly = activeItem?.access_role === 'view';
   const organizeTarget = organizeItemId ? (items.find((i) => i.id === organizeItemId) ?? null) : null;
 
+  const resolveTargetWorkspaceId = (): string | null => {
+    if (activeWorkspaceId !== 'all' && workspaces.some((w) => w.id === activeWorkspaceId)) {
+      return activeWorkspaceId;
+    }
+    const activeItemWs = getWorkspaceIdForItem(itemsById, activeItem);
+    if (activeItemWs && workspaces.some((w) => w.id === activeItemWs)) {
+      return activeItemWs;
+    }
+    const firstUnlocked = workspaces.find(
+      (w) => !workspaceLocks[w.id]?.is_locked || workspaceLocks[w.id]?.is_unlocked,
+    );
+    return (firstUnlocked ?? workspaces[0])?.id ?? null;
+  };
+
   const resolveDefaultParentId = (type: string): string | null => {
     if (type === 'workspace') return null;
-    if (activeItem && isContainerType(activeItem.type) && (activeItem.access_role ?? 'owner') !== 'view') {
+    const targetWs = resolveTargetWorkspaceId();
+    const activeItemWs = getWorkspaceIdForItem(itemsById, activeItem);
+    const aligned = !targetWs || activeItemWs === targetWs;
+    if (
+      aligned &&
+      activeItem &&
+      isContainerType(activeItem.type) &&
+      (activeItem.access_role ?? 'owner') !== 'view'
+    ) {
       return activeItem.id;
     }
-    if (activeItem?.parent_id && (activeItem.access_role ?? 'owner') !== 'view') {
+    if (aligned && activeItem?.parent_id && (activeItem.access_role ?? 'owner') !== 'view') {
       const parentContainer = itemsById.get(activeItem.parent_id);
       if (parentContainer && isContainerType(parentContainer.type)) {
         return parentContainer.id;
       }
     }
-    return activeWorkspaceId === 'all' ? null : activeWorkspaceId;
+    return targetWs;
   };
+
+  resolveTargetWorkspaceRef.current = resolveTargetWorkspaceId;
+  resolveDefaultParentRef.current = resolveDefaultParentId;
+
+  useEffect(() => {
+    host.setWorkspaceResolvers({
+      resolveDefaultParent: () => resolveTargetWorkspaceRef.current(),
+      filterItemForPlugin: (_pluginId, item, allItems) => {
+        const targetWs = resolveTargetWorkspaceRef.current();
+        if (!targetWs) return true;
+        const map = buildItemMap(allItems);
+        return getWorkspaceIdForItem(map, item) === targetWs;
+      },
+    });
+  }, [host]);
+
+  const targetWorkspaceObj = (() => {
+    const id = resolveTargetWorkspaceId();
+    return id ? (workspaces.find((w) => w.id === id) ?? null) : null;
+  })();
 
   const handleCreateItem = async (type: string, explicitParentId?: string | null) => {
     const reg = host.getItemType(type);
     const parentId = explicitParentId !== undefined ? explicitParentId : resolveDefaultParentId(type);
+    const targetWs =
+      type === 'workspace'
+        ? null
+        : parentId
+          ? getWorkspaceIdForItem(itemsById, itemsById.get(parentId) ?? null)
+          : resolveTargetWorkspaceId();
+    if (
+      targetWs &&
+      workspaceLocks[targetWs]?.is_locked &&
+      !workspaceLocks[targetWs]?.is_unlocked
+    ) {
+      const wsTitle = itemsById.get(targetWs)?.title || 'this workspace';
+      notify(`Unlock "${wsTitle}" before creating items inside it`, 'error');
+      setActiveId(targetWs);
+      return;
+    }
     const fallbackTitle =
       type === 'workspace'
         ? 'Untitled Workspace'
@@ -397,6 +548,11 @@ function AuthenticatedShell() {
       }
       if (type === 'workspace') {
         setActiveWorkspaceId(created.id);
+        try {
+          localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, created.id);
+        } catch {
+          // ignore storage errors
+        }
       }
       setActiveId(created.id);
       if (!isContainerType(type)) {
@@ -421,6 +577,12 @@ function AuthenticatedShell() {
       setWorkspaceDraft('');
       setCreatingWorkspace(false);
       setActiveWorkspaceId(created.id);
+      setActiveId(created.id);
+      try {
+        localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, created.id);
+      } catch {
+        // ignore storage errors
+      }
       setNavMode('folders');
     } catch (err) {
       notify((err as Error).message, 'error');
@@ -836,8 +998,21 @@ function AuthenticatedShell() {
               onChange={(e) => {
                 const next = e.target.value as string | 'all';
                 setActiveWorkspaceId(next);
-                if (next !== 'all' && workspaceLocks[next]?.is_locked && !workspaceLocks[next].is_unlocked) {
-                  setActiveId(next);
+                try {
+                  localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, next);
+                } catch {
+                  // ignore storage errors
+                }
+                if (next !== 'all') {
+                  const currentWs = activeItem ? getWorkspaceIdForItem(itemsById, activeItem) : null;
+                  if (currentWs !== next) {
+                    const firstInWs =
+                      rootItems.find(
+                        (i) =>
+                          !isContainerType(i.type) && getWorkspaceIdForItem(itemsById, i) === next,
+                      ) ?? rootItems.find((i) => i.id === next);
+                    if (firstInWs) setActiveId(firstInWs.id);
+                  }
                 }
               }}
             >
@@ -1238,6 +1413,7 @@ function AuthenticatedShell() {
           itemTypes={itemTypes}
           commands={commands}
           activeItem={activeItem}
+          targetWorkspaceTitle={targetWorkspaceObj?.title ?? null}
           host={scopedHost}
           hasRightPanels={rightPanels.length > 0}
           open={fabOpen}

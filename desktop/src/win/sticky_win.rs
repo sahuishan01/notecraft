@@ -49,6 +49,7 @@ pub struct StickySavePayload {
 struct StickyState {
     item_id: String,
     workspace_id: Option<String>,
+    workspace_title: Option<String>,
     title: String,
     server_url: String,
     tray_hwnd: HWND,
@@ -139,6 +140,7 @@ pub fn create_sticky_window(
     server_url: &str,
     item: &Item,
     workspace_id: Option<String>,
+    workspace_title: Option<String>,
     layout: &StickyWindowConfig,
 ) -> HWND {
     unsafe {
@@ -282,18 +284,24 @@ pub fn create_sticky_window(
         );
         apply_font(edit_hwnd, font_body);
 
+        let prefix = workspace_title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("[{t}] · "))
+            .unwrap_or_default();
         let state = Box::new(StickyState {
             item_id: item.id.clone(),
             workspace_id,
+            workspace_title,
             title: title_str.to_string(),
             server_url: server_url.trim_end_matches('/').to_string(),
             tray_hwnd,
             always_on_top: layout.always_on_top,
             read_only_rich,
             status_text: if read_only_rich {
-                "Read-only rich preview".to_string()
+                format!("{prefix}Read-only rich preview")
             } else {
-                "Synced".to_string()
+                format!("{prefix}Synced")
             },
             rich_banner,
             dirty: false,
@@ -369,7 +377,13 @@ pub unsafe fn set_sticky_status(hwnd: HWND, status: &str, clear_dirty: bool) {
     if clear_dirty {
         state.dirty = false;
     }
-    state.status_text = status.to_string();
+    let prefix = state
+        .workspace_title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| format!("[{t}] · "))
+        .unwrap_or_default();
+    state.status_text = format!("{prefix}{status}");
     InvalidateRect(hwnd, std::ptr::null(), 1);
 }
 

@@ -11,6 +11,7 @@ interface QuickActionFabProps {
   itemTypes: ItemTypeRegistration[];
   commands: CommandRegistration[];
   activeItem: Item | null;
+  targetWorkspaceTitle?: string | null;
   host: PluginHostAPI;
   hasRightPanels: boolean;
   open: boolean;
@@ -25,6 +26,7 @@ export function QuickActionFab({
   itemTypes,
   commands,
   activeItem,
+  targetWorkspaceTitle,
   host,
   hasRightPanels,
   open,
@@ -66,7 +68,9 @@ export function QuickActionFab({
         <div className="nc-fab-menu" role="menu" aria-label="Create and quick actions">
           {itemTypes.length > 0 && (
             <div className="nc-fab-group">
-              <div className="nc-fab-group-label">Create new</div>
+              <div className="nc-fab-group-label">
+                {targetWorkspaceTitle ? `Create in ${targetWorkspaceTitle}` : 'Create new'}
+              </div>
               {itemTypes.map((t) => (
                 <button
                   key={t.type}

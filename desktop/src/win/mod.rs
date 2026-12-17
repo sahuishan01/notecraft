@@ -21,7 +21,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     FW_NORMAL, FW_SEMIBOLD, HFONT,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, MessageBoxW, SendMessageW, SetWindowPos,
@@ -225,6 +227,14 @@ pub fn acquire_single_instance() -> Option<InstanceGuard> {
             return None;
         }
         Some(InstanceGuard(handle))
+    }
+}
+
+pub fn today_local_iso() -> String {
+    unsafe {
+        let mut st: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
     }
 }
 

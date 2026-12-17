@@ -95,7 +95,7 @@ fn default_widget_w() -> i32 {
 }
 
 fn default_widget_h() -> i32 {
-    252
+    286
 }
 
 pub fn default_widget_actions() -> Vec<String> {

@@ -3,13 +3,16 @@ use crate::core::config::{
     DesktopConfig, StickyWindowConfig,
 };
 use crate::core::models::{
-    AppUpdateCheck, CreateItemInput, DesktopError, Item, WorkspaceLockStatus,
+    AppUpdateCheck, DesktopError, Item, WorkspaceLockStatus,
 };
-use crate::core::sync::{root_workspace_for_item, DesktopApiClient};
+use crate::core::sync::{
+    list_workspaces, resolve_active_workspace, root_workspace_for_item, workspace_is_locked,
+    DesktopApiClient,
+};
 use crate::win::autostart::{is_autostart_enabled, set_autostart};
 use crate::win::dialogs::{
-    prompt_customize_widget, prompt_login, prompt_pick_note, prompt_workspace_unlock,
-    PickNoteResult,
+    prompt_create_workspace, prompt_customize_widget, prompt_login, prompt_pick_note,
+    prompt_select_workspace, prompt_workspace_unlock, PickNoteResult, WorkspaceSelectAction,
 };
 use crate::win::http::WinHttpTransport;
 use crate::win::sticky_win::{
@@ -23,9 +26,8 @@ use crate::win::widget_win::{
     ACTION_STICKY_PAD, ACTION_TODAY,
 };
 use crate::win::{
-    copy_utf16_into, open_url_in_browser, trim_working_set, utf16,
+    copy_utf16_into, open_url_in_browser, today_local_iso, trim_working_set, utf16,
 };
-use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -54,6 +56,7 @@ pub const WM_APP_SAVE_STICKY: u32 = 0x8007;
 pub const WM_APP_STICKY_CLOSED: u32 = 0x8008;
 pub const WM_APP_STICKY_LAYOUT_CHANGED: u32 = 0x8009;
 pub const WM_APP_RELOCK_WORKSPACE_FROM_STICKY: u32 = 0x800A;
+pub const WM_APP_SWITCH_WORKSPACE: u32 = 0x800B;
 
 const TIMER_REFRESH: usize = 10;
 const TIMER_OTA_STARTUP: usize = 11;
@@ -70,7 +73,9 @@ const MENU_CUSTOMIZE_WIDGET: usize = 4009;
 const MENU_CHECK_UPDATES: usize = 4010;
 const MENU_SIGN_IN_OUT: usize = 4011;
 const MENU_EXIT: usize = 4012;
+const MENU_NEW_WORKSPACE: usize = 4013;
 const MENU_WS_BASE: usize = 5000;
+const MENU_WS_RELOCK_BASE: usize = 6000;
 
 static REGISTER_TRAY: Once = Once::new();
 const TRAY_CLASS: &str = "NoteCraftTrayHost";
@@ -81,7 +86,7 @@ enum JobResult {
     Refreshed(Result<(Vec<Item>, Vec<WorkspaceLockStatus>), DesktopError>),
     StickySaved(String, Result<Item, DesktopError>),
     StickyCreated(Result<Item, DesktopError>, bool),
-    WorkspaceUnlocked(String, Result<WorkspaceLockStatus, DesktopError>),
+    DailyReady(Result<(Item, Vec<Item>), DesktopError>),
     WorkspaceRelocked(Result<(), DesktopError>),
     UpdateChecked(bool, Result<AppUpdateCheck, DesktopError>),
     UpdateLaunched(Result<(), DesktopError>),
@@ -97,6 +102,7 @@ struct TrayState {
     sticky_restored_once: bool,
     pending_update: Option<AppUpdateCheck>,
     menu_workspace_ids: Vec<String>,
+    menu_relock_ws_ids: Vec<String>,
 }
 
 impl TrayState {
@@ -130,6 +136,38 @@ impl TrayState {
             .filter(|l| l.is_locked && !l.is_unlocked)
             .count();
         (locked_now, total)
+    }
+
+    fn active_ws_info(&self) -> (Option<String>, Option<String>, bool) {
+        match resolve_active_workspace(
+            &self.items,
+            &self.locks,
+            self.config.last_workspace_id.as_deref(),
+        ) {
+            Some(ws) => {
+                let title = if ws.title.trim().is_empty() {
+                    "Untitled Workspace".to_string()
+                } else {
+                    ws.title.clone()
+                };
+                let locked = workspace_is_locked(&self.locks, &ws.id);
+                (Some(ws.id.clone()), Some(title), locked)
+            }
+            None => (None, None, false),
+        }
+    }
+}
+
+fn sync_active_workspace_selection(state: &mut TrayState) {
+    if let Some(ws) = resolve_active_workspace(
+        &state.items,
+        &state.locks,
+        state.config.last_workspace_id.as_deref(),
+    ) {
+        if state.config.last_workspace_id.as_deref() != Some(ws.id.as_str()) {
+            state.config.last_workspace_id = Some(ws.id.clone());
+            state.save_config();
+        }
     }
 }
 
@@ -201,6 +239,7 @@ pub fn run_tray_loop() -> Result<(), String> {
             sticky_restored_once: false,
             pending_update: None,
             menu_workspace_ids: Vec::new(),
+            menu_relock_ws_ids: Vec::new(),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
 
@@ -213,8 +252,16 @@ pub fn run_tray_loop() -> Result<(), String> {
             let st = &mut *ptr;
             if st.config.widget.enabled {
                 let (locked_now, total) = st.lock_counts();
-                st.widget_hwnd =
-                    create_or_show_widget(hwnd, &st.config.widget, st.username(), locked_now, total);
+                let (_, ws_title, ws_locked) = st.active_ws_info();
+                st.widget_hwnd = create_or_show_widget(
+                    hwnd,
+                    &st.config.widget,
+                    st.username(),
+                    ws_title.as_deref(),
+                    ws_locked,
+                    locked_now,
+                    total,
+                );
             }
             if st.session.is_some() {
                 spawn_auth_verify_and_load(hwnd, st);
@@ -371,6 +418,13 @@ fn open_or_focus_sticky(tray_hwnd: HWND, state: &mut TrayState, item: &Item) {
     }
 
     let ws_id = root_workspace_for_item(&state.items, &item.id);
+    let ws_title = ws_id.as_ref().and_then(|id| {
+        state
+            .items
+            .iter()
+            .find(|i| &i.id == id)
+            .map(|w| w.title.clone())
+    });
     let offset = (state.sticky_hwnds.len() as i32) * 28;
     let layout = state
         .config
@@ -389,80 +443,218 @@ fn open_or_focus_sticky(tray_hwnd: HWND, state: &mut TrayState, item: &Item) {
     upsert_sticky_layout(&mut state.config, layout.clone());
     state.save_config();
 
-    let hwnd = create_sticky_window(tray_hwnd, state.server_url(), item, ws_id, &layout);
+    let hwnd = create_sticky_window(tray_hwnd, state.server_url(), item, ws_id, ws_title, &layout);
     state.sticky_hwnds.insert(item.id.clone(), hwnd);
+}
+
+fn unlock_workspace_interactive(
+    tray_hwnd: HWND,
+    state: &mut TrayState,
+    ws_id: &str,
+) -> bool {
+    let Some(lock) = state.locks.iter().find(|l| l.workspace_id == ws_id).cloned() else {
+        return true;
+    };
+    if !lock.is_locked || lock.is_unlocked {
+        return true;
+    }
+    let Some((password, recovery)) =
+        prompt_workspace_unlock(state.widget_hwnd, &lock.title, lock.is_owner)
+    else {
+        return false;
+    };
+    let Some(sess) = state.session.clone() else {
+        return false;
+    };
+    let transport = WinHttpTransport;
+    let client = DesktopApiClient::new(&sess.server_url, Some(&sess.token), &transport);
+    match client.unlock_workspace(ws_id, &password, recovery) {
+        Ok(status) => {
+            if let Some(slot) = state.locks.iter_mut().find(|l| l.workspace_id == ws_id) {
+                *slot = status;
+            }
+            spawn_refresh(tray_hwnd, state);
+            true
+        }
+        Err(err) => {
+            unsafe {
+                show_tray_balloon(tray_hwnd, "Unlock Failed", &err.to_string());
+            }
+            false
+        }
+    }
+}
+
+fn create_workspace_interactive(tray_hwnd: HWND, state: &mut TrayState) -> Option<String> {
+    if !ensure_logged_in(tray_hwnd, state) {
+        return None;
+    }
+    let title = prompt_create_workspace(state.widget_hwnd)?;
+    let sess = state.session.clone()?;
+    let transport = WinHttpTransport;
+    let client = DesktopApiClient::new(&sess.server_url, Some(&sess.token), &transport);
+    match client.create_workspace(&title) {
+        Ok(ws) => {
+            let ws_id = ws.id.clone();
+            state.items.push(ws);
+            state.config.last_workspace_id = Some(ws_id.clone());
+            state.save_config();
+            unsafe { refresh_widget_and_stickies(tray_hwnd, state) };
+            Some(ws_id)
+        }
+        Err(err) => {
+            unsafe {
+                show_tray_balloon(tray_hwnd, "Workspace Create Failed", &err.to_string());
+            }
+            None
+        }
+    }
+}
+
+fn ensure_target_workspace_unlocked(
+    tray_hwnd: HWND,
+    state: &mut TrayState,
+    override_ws_id: Option<&str>,
+) -> Option<String> {
+    if !ensure_logged_in(tray_hwnd, state) {
+        return None;
+    }
+    let ws_id = if let Some(explicit) = override_ws_id {
+        explicit.to_string()
+    } else if let Some(ws) = resolve_active_workspace(
+        &state.items,
+        &state.locks,
+        state.config.last_workspace_id.as_deref(),
+    ) {
+        ws.id.clone()
+    } else {
+        return create_workspace_interactive(tray_hwnd, state);
+    };
+
+    if state.config.last_workspace_id.as_deref() != Some(ws_id.as_str()) {
+        state.config.last_workspace_id = Some(ws_id.clone());
+        state.save_config();
+    }
+    if workspace_is_locked(&state.locks, &ws_id) && !unlock_workspace_interactive(tray_hwnd, state, &ws_id) {
+        return None;
+    }
+    unsafe { refresh_widget_and_stickies(tray_hwnd, state) };
+    Some(ws_id)
+}
+
+fn handle_switch_workspace(tray_hwnd: HWND, state: &mut TrayState) {
+    if !ensure_logged_in(tray_hwnd, state) {
+        return;
+    }
+    let workspaces = list_workspaces(&state.items);
+    if workspaces.is_empty() {
+        let _ = create_workspace_interactive(tray_hwnd, state);
+        return;
+    }
+    let action = prompt_select_workspace(
+        state.widget_hwnd,
+        &workspaces,
+        &state.locks,
+        state.config.last_workspace_id.as_deref(),
+    );
+    match action {
+        Some(WorkspaceSelectAction::SelectWorkspace(ws_id)) => {
+            state.config.last_workspace_id = Some(ws_id.clone());
+            state.save_config();
+            if workspace_is_locked(&state.locks, &ws_id) {
+                let _ = unlock_workspace_interactive(tray_hwnd, state, &ws_id);
+            }
+            unsafe { refresh_widget_and_stickies(tray_hwnd, state) };
+        }
+        Some(WorkspaceSelectAction::CreateNewWorkspace) => {
+            let _ = create_workspace_interactive(tray_hwnd, state);
+        }
+        None => {}
+    }
 }
 
 fn handle_sticky_picker(tray_hwnd: HWND, state: &mut TrayState) {
     if !ensure_logged_in(tray_hwnd, state) {
         return;
     }
-    let notes: Vec<&Item> = state
-        .items
-        .iter()
-        .filter(|i| i.item_type == "note")
-        .collect();
-    match prompt_pick_note(state.widget_hwnd, &notes) {
-        Some(PickNoteResult::ExistingNote(id)) => {
-            if let Some(item) = state.items.iter().find(|i| i.id == id).cloned() {
-                open_or_focus_sticky(tray_hwnd, state, &item);
+    if list_workspaces(&state.items).is_empty() && create_workspace_interactive(tray_hwnd, state).is_none() {
+        return;
+    }
+
+    loop {
+        let workspaces = list_workspaces(&state.items);
+        let active_id = state.config.last_workspace_id.clone().or_else(|| {
+            resolve_active_workspace(&state.items, &state.locks, None).map(|w| w.id.clone())
+        });
+        match prompt_pick_note(
+            state.widget_hwnd,
+            &state.items,
+            &workspaces,
+            &state.locks,
+            active_id.as_deref(),
+        ) {
+            Some(PickNoteResult::CreateWorkspaceRequested) => {
+                if create_workspace_interactive(tray_hwnd, state).is_none() {
+                    break;
+                }
             }
+            Some(PickNoteResult::ExistingNote { workspace_id, item_id }) => {
+                state.config.last_workspace_id = Some(workspace_id);
+                state.save_config();
+                unsafe { refresh_widget_and_stickies(tray_hwnd, state) };
+                if let Some(item) = state.items.iter().find(|i| i.id == item_id).cloned() {
+                    open_or_focus_sticky(tray_hwnd, state, &item);
+                }
+                break;
+            }
+            Some(PickNoteResult::NewNote { workspace_id, title }) => {
+                if ensure_target_workspace_unlocked(tray_hwnd, state, Some(&workspace_id)).is_some()
+                {
+                    create_note_in_selected_workspace_and_open_sticky(
+                        tray_hwnd,
+                        state,
+                        workspace_id,
+                        title,
+                    );
+                }
+                break;
+            }
+            None => break,
         }
-        Some(PickNoteResult::NewNote(title)) => {
-            create_note_and_open_sticky(tray_hwnd, state, title, None, true);
-        }
-        None => {}
     }
 }
 
-fn create_note_and_open_sticky(
+fn create_note_in_selected_workspace_and_open_sticky(
     tray_hwnd: HWND,
     state: &TrayState,
+    workspace_id: String,
     title: String,
-    tag: Option<String>,
-    open_sticky: bool,
 ) {
     let Some(sess) = state.session.clone() else {
         return;
     };
-    let parent_id = state
-        .config
-        .last_workspace_id
-        .clone()
-        .filter(|ws| !state.locks.iter().any(|l| &l.workspace_id == ws && l.is_locked && !l.is_unlocked));
     spawn_job(tray_hwnd, move || {
         let transport = WinHttpTransport;
         let client = DesktopApiClient::new(&sess.server_url, Some(&sess.token), &transport);
-        let props = tag.map(|t| json!({ "manual_tags": [t] }));
-        let res = client.create_item(&CreateItemInput {
-            item_type: "note".into(),
-            title,
-            parent_id,
-            properties: props,
-            content: Some(json!({ "type": "doc", "content": [{ "type": "paragraph" }] })),
-        });
-        JobResult::StickyCreated(res, open_sticky)
+        let res = client.create_note_in_workspace(&workspace_id, &title, &[]);
+        JobResult::StickyCreated(res, true)
     });
 }
 
 fn handle_today_action(tray_hwnd: HWND, state: &mut TrayState) {
-    if !ensure_logged_in(tray_hwnd, state) {
+    let Some(ws_id) = ensure_target_workspace_unlocked(tray_hwnd, state, None) else {
         return;
-    }
-    if let Some(existing) = state.items.iter().find(|i| {
-        i.item_type == "note"
-            && (i.title.contains("Daily") || i.properties.to_string().contains("daily"))
-    }).cloned() {
-        open_or_focus_sticky(tray_hwnd, state, &existing);
-    } else {
-        create_note_and_open_sticky(
-            tray_hwnd,
-            state,
-            "Today Quick Note".to_string(),
-            Some("daily".to_string()),
-            true,
-        );
-    }
+    };
+    let Some(sess) = state.session.clone() else {
+        return;
+    };
+    let items_snapshot = state.items.clone();
+    let date_str = today_local_iso();
+    spawn_job(tray_hwnd, move || {
+        let transport = WinHttpTransport;
+        let client = DesktopApiClient::new(&sess.server_url, Some(&sess.token), &transport);
+        JobResult::DailyReady(client.ensure_daily_note_in_workspace(&items_snapshot, &ws_id, &date_str))
+    });
 }
 
 unsafe fn wipe_stickies_for_workspace(state: &mut TrayState, target_ws_id: Option<&str>) {
@@ -489,12 +681,16 @@ unsafe fn wipe_stickies_for_workspace(state: &mut TrayState, target_ws_id: Optio
 }
 
 unsafe fn refresh_widget_and_stickies(tray_hwnd: HWND, state: &mut TrayState) {
+    sync_active_workspace_selection(state);
     let (locked_now, total) = state.lock_counts();
+    let (_, ws_title, ws_locked) = state.active_ws_info();
     if !state.widget_hwnd.is_null() {
         update_widget(
             state.widget_hwnd,
             &state.config.widget,
             state.username(),
+            ws_title.as_deref(),
+            ws_locked,
             locked_now,
             total,
         );
@@ -582,11 +778,16 @@ unsafe fn show_tray_context_menu(hwnd: HWND, state: &mut TrayState) {
     );
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
 
+    let (_, active_ws_title, _) = state.active_ws_info();
+    let new_sticky_label = match active_ws_title {
+        Some(ref t) => format!("New Sticky Note (in {t})"),
+        None => "New Sticky Note...".to_string(),
+    };
     AppendMenuW(
         menu,
         MF_STRING,
         MENU_NEW_STICKY,
-        utf16("New Sticky Note").as_ptr(),
+        utf16(&new_sticky_label).as_ptr(),
     );
     AppendMenuW(
         menu,
@@ -602,31 +803,56 @@ unsafe fn show_tray_context_menu(hwnd: HWND, state: &mut TrayState) {
     );
 
     state.menu_workspace_ids.clear();
-    if !state.locks.is_empty() {
-        let ws_sub = CreatePopupMenu();
-        for (idx, lock) in state.locks.iter().enumerate() {
-            state.menu_workspace_ids.push(lock.workspace_id.clone());
-            let label = if !lock.is_locked {
-                format!("{} (Unprotected)", lock.title)
-            } else if lock.is_unlocked {
-                format!("{} (Unlocked — Click to Relock)", lock.title)
-            } else {
-                format!("{} [Locked — Click to Unlock]", lock.title)
-            };
-            AppendMenuW(
-                ws_sub,
-                MF_STRING,
-                MENU_WS_BASE + idx,
-                utf16(&label).as_ptr(),
-            );
-        }
+    state.menu_relock_ws_ids.clear();
+    let ws_sub = CreatePopupMenu();
+    for (idx, ws) in list_workspaces(&state.items).iter().enumerate() {
+        state.menu_workspace_ids.push(ws.id.clone());
+        let is_selected = state.config.last_workspace_id.as_deref() == Some(ws.id.as_str());
+        let lock_opt = state.locks.iter().find(|l| l.workspace_id == ws.id);
+        let ws_name = if ws.title.trim().is_empty() {
+            "Untitled Workspace"
+        } else {
+            &ws.title
+        };
+        let label = match lock_opt {
+            Some(l) if l.is_locked && !l.is_unlocked => {
+                format!("{ws_name} [Locked — Unlock & Use]")
+            }
+            Some(l) if l.is_locked && l.is_unlocked => format!("{ws_name} (Unlocked)"),
+            _ => ws_name.to_string(),
+        };
         AppendMenuW(
-            menu,
-            MF_POPUP,
-            ws_sub as usize,
-            utf16("Workspaces & Locks").as_ptr(),
+            ws_sub,
+            MF_STRING | if is_selected { MF_CHECKED } else { MF_UNCHECKED },
+            MENU_WS_BASE + idx,
+            utf16(&label).as_ptr(),
         );
     }
+    if !state.menu_workspace_ids.is_empty() {
+        AppendMenuW(ws_sub, MF_SEPARATOR, 0, std::ptr::null());
+    }
+    for l in state.locks.iter().filter(|l| l.is_locked && l.is_unlocked) {
+        let relock_idx = state.menu_relock_ws_ids.len();
+        state.menu_relock_ws_ids.push(l.workspace_id.clone());
+        AppendMenuW(
+            ws_sub,
+            MF_STRING,
+            MENU_WS_RELOCK_BASE + relock_idx,
+            utf16(&format!("Relock {}", l.title)).as_ptr(),
+        );
+    }
+    AppendMenuW(
+        ws_sub,
+        MF_STRING,
+        MENU_NEW_WORKSPACE,
+        utf16("+ New Workspace...").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_POPUP,
+        ws_sub as usize,
+        utf16("Active Workspace & Locks").as_ptr(),
+    );
 
     AppendMenuW(
         menu,
@@ -686,31 +912,24 @@ unsafe fn show_tray_context_menu(hwnd: HWND, state: &mut TrayState) {
 unsafe fn handle_menu_command(hwnd: HWND, state: &mut TrayState, cmd: usize) {
     if cmd >= MENU_WS_BASE && cmd < MENU_WS_BASE + state.menu_workspace_ids.len() {
         let ws_id = state.menu_workspace_ids[cmd - MENU_WS_BASE].clone();
-        if let Some(lock) = state.locks.iter().find(|l| l.workspace_id == ws_id).cloned() {
-            if lock.is_locked && !lock.is_unlocked {
-                if let Some((password, recovery)) =
-                    prompt_workspace_unlock(state.widget_hwnd, &lock.title, lock.is_owner)
-                {
-                    if let Some(sess) = state.session.clone() {
-                        spawn_job(hwnd, move || {
-                            let transport = WinHttpTransport;
-                            let client =
-                                DesktopApiClient::new(&sess.server_url, Some(&sess.token), &transport);
-                            let res = client.unlock_workspace(&ws_id, &password, recovery);
-                            JobResult::WorkspaceUnlocked(ws_id, res)
-                        });
-                    }
-                }
-            } else if lock.is_locked && lock.is_unlocked {
-                trigger_relock(hwnd, state, Some(ws_id));
-            } else {
-                open_url_in_browser(&format!("{}/?item={}", state.server_url(), ws_id));
-            }
+        state.config.last_workspace_id = Some(ws_id.clone());
+        state.save_config();
+        if workspace_is_locked(&state.locks, &ws_id) {
+            let _ = unlock_workspace_interactive(hwnd, state, &ws_id);
         }
+        refresh_widget_and_stickies(hwnd, state);
+        return;
+    }
+    if cmd >= MENU_WS_RELOCK_BASE && cmd < MENU_WS_RELOCK_BASE + state.menu_relock_ws_ids.len() {
+        let ws_id = state.menu_relock_ws_ids[cmd - MENU_WS_RELOCK_BASE].clone();
+        trigger_relock(hwnd, state, Some(ws_id));
         return;
     }
 
     match cmd {
+        MENU_NEW_WORKSPACE => {
+            let _ = create_workspace_interactive(hwnd, state);
+        }
         MENU_SHOW_WIDGET => {
             toggle_widget_visibility(hwnd, state);
         }
@@ -725,16 +944,20 @@ unsafe fn handle_menu_command(hwnd: HWND, state: &mut TrayState, cmd: usize) {
             }
         }
         MENU_OPEN_BROWSER => {
-            open_url_in_browser(state.server_url());
+            let (ws_id, _, _) = state.active_ws_info();
+            if let Some(ws) = ws_id {
+                open_url_in_browser(&format!("{}/?workspace={}", state.server_url(), ws));
+            } else {
+                open_url_in_browser(state.server_url());
+            }
         }
         MENU_NEW_STICKY => {
-            if ensure_logged_in(hwnd, state) {
-                create_note_and_open_sticky(
+            if let Some(ws_id) = ensure_target_workspace_unlocked(hwnd, state, None) {
+                create_note_in_selected_workspace_and_open_sticky(
                     hwnd,
                     state,
+                    ws_id,
                     "Quick Sticky".to_string(),
-                    None,
-                    true,
                 );
             }
         }
@@ -803,8 +1026,16 @@ unsafe fn toggle_widget_visibility(tray_hwnd: HWND, state: &mut TrayState) {
     if state.widget_hwnd.is_null() {
         state.config.widget.enabled = true;
         let (locked_now, total) = state.lock_counts();
-        state.widget_hwnd =
-            create_or_show_widget(tray_hwnd, &state.config.widget, state.username(), locked_now, total);
+        let (_, ws_title, ws_locked) = state.active_ws_info();
+        state.widget_hwnd = create_or_show_widget(
+            tray_hwnd,
+            &state.config.widget,
+            state.username(),
+            ws_title.as_deref(),
+            ws_locked,
+            locked_now,
+            total,
+        );
         state.save_config();
     } else {
         DestroyWindow(state.widget_hwnd);
@@ -819,11 +1050,14 @@ unsafe fn toggle_widget_topmost(state: &mut TrayState) {
     state.config.widget.always_on_top = !state.config.widget.always_on_top;
     state.save_config();
     let (locked_now, total) = state.lock_counts();
+    let (_, ws_title, ws_locked) = state.active_ws_info();
     if !state.widget_hwnd.is_null() {
         update_widget(
             state.widget_hwnd,
             &state.config.widget,
             state.username(),
+            ws_title.as_deref(),
+            ws_locked,
             locked_now,
             total,
         );
@@ -942,7 +1176,13 @@ unsafe extern "system" fn tray_wnd_proc(
                 let state = &mut *ptr;
                 match wparam {
                     ACTION_NEW_NOTE => {
-                        open_url_in_browser(&format!("{}/?action=new-note", state.server_url()));
+                        if let Some(ws_id) = ensure_target_workspace_unlocked(hwnd, state, None) {
+                            open_url_in_browser(&format!(
+                                "{}/?workspace={}&action=new-note",
+                                state.server_url(),
+                                ws_id
+                            ));
+                        }
                     }
                     ACTION_TODAY => {
                         handle_today_action(hwnd, state);
@@ -951,13 +1191,28 @@ unsafe extern "system" fn tray_wnd_proc(
                         handle_sticky_picker(hwnd, state);
                     }
                     ACTION_SEARCH => {
-                        open_url_in_browser(&format!("{}/?action=search", state.server_url()));
+                        let (ws_id, _, _) = state.active_ws_info();
+                        if let Some(ws) = ws_id {
+                            open_url_in_browser(&format!(
+                                "{}/?workspace={}&action=search",
+                                state.server_url(),
+                                ws
+                            ));
+                        } else {
+                            open_url_in_browser(&format!("{}/?action=search", state.server_url()));
+                        }
                     }
                     ACTION_LOCK_ALL => {
                         trigger_relock(hwnd, state, None);
                     }
                     _ => {}
                 }
+            }
+            return 0;
+        }
+        WM_APP_SWITCH_WORKSPACE => {
+            if !ptr.is_null() {
+                handle_switch_workspace(hwnd, &mut *ptr);
             }
             return 0;
         }
@@ -1103,16 +1358,16 @@ unsafe extern "system" fn tray_wnd_proc(
                     JobResult::StickyCreated(Err(err), _) => {
                         show_tray_balloon(hwnd, "Create Failed", &err.to_string());
                     }
-                    JobResult::WorkspaceUnlocked(_ws_id, Ok(status)) => {
-                        show_tray_balloon(
-                            hwnd,
-                            "Workspace Unlocked",
-                            &format!("{} is now accessible on this desktop.", status.title),
-                        );
-                        spawn_refresh(hwnd, state);
+                    JobResult::DailyReady(Ok((note, created_items))) => {
+                        for it in created_items {
+                            if !state.items.iter().any(|existing| existing.id == it.id) {
+                                state.items.push(it);
+                            }
+                        }
+                        open_or_focus_sticky(hwnd, state, &note);
                     }
-                    JobResult::WorkspaceUnlocked(_, Err(err)) => {
-                        show_tray_balloon(hwnd, "Unlock Failed", &err.to_string());
+                    JobResult::DailyReady(Err(err)) => {
+                        show_tray_balloon(hwnd, "Daily Note Failed", &err.to_string());
                     }
                     JobResult::WorkspaceRelocked(Ok(())) => {
                         show_tray_balloon(

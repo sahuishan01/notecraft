@@ -850,4 +850,123 @@ describe('Shell & AuthGate responsive UI', () => {
     );
     await screen.findByText('Workspace Locked');
   });
+
+  it('associates new notes and deep-linked creations with the selected workspace instead of general root', async () => {
+    window.history.replaceState({}, '', '/?workspace=ws-b&action=new-note');
+    const serverItems = [
+      {
+        id: 'ws-a',
+        type: 'workspace',
+        title: 'Personal',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 1,
+        updated_at: 1,
+      },
+      {
+        id: 'ws-b',
+        type: 'workspace',
+        title: 'Work',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 1,
+        is_archived: false,
+        created_at: 2,
+        updated_at: 2,
+      },
+      {
+        id: 'n-gen',
+        type: 'note',
+        title: 'Legacy General',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: { type: 'doc', content: [] },
+        search_text: '',
+        sort_order: 2,
+        is_archived: false,
+        created_at: 3,
+        updated_at: 3,
+      },
+    ];
+
+    const createdPayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items' && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(serverItems), { status: 200 });
+      }
+      if (url === '/api/v1/items' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        createdPayloads.push(body);
+        return new Response(
+          JSON.stringify({
+            id: `created-${createdPayloads.length}`,
+            type: body.type,
+            title: body.title,
+            parent_id: body.parent_id ?? null,
+            owner_id: 'u1',
+            owner_username: 'admin',
+            access_role: 'owner',
+            properties: {},
+            content: body.content ?? {},
+            search_text: '',
+            sort_order: 10,
+            is_archived: false,
+            created_at: 10,
+            updated_at: 10,
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await waitFor(() => expect(createdPayloads.length).toBe(1));
+    expect(createdPayloads[0]?.parent_id).toBe('ws-b');
+    expect(localStorage.getItem('notecraft-active-workspace')).toBe('ws-b');
+
+    // Switch back to workspace A via dropdown and create a folder via FAB -> created inside ws-a
+    fireEvent.change(screen.getByLabelText('Active workspace'), { target: { value: 'ws-a' } });
+    expect(localStorage.getItem('notecraft-active-workspace')).toBe('ws-a');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quick create and actions' }));
+    await screen.findByText('Create in Personal');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New Folder' }));
+
+    await waitFor(() => expect(createdPayloads.length).toBe(2));
+    expect(createdPayloads[1]?.parent_id).toBe('ws-a');
+  });
 });

@@ -72,6 +72,158 @@ impl<'a, T: ApiTransport> DesktopApiClient<'a, T> {
         self.json_request("POST", "/api/v1/items", Some(&val))
     }
 
+    pub fn create_workspace(&self, title: &str) -> Result<Item, DesktopError> {
+        let clean = title.trim();
+        let ws_title = if clean.is_empty() {
+            "Personal Workspace"
+        } else {
+            clean
+        };
+        self.create_item(&CreateItemInput {
+            item_type: "workspace".to_string(),
+            title: ws_title.to_string(),
+            parent_id: None,
+            properties: Some(json!({})),
+            content: Some(json!({})),
+        })
+    }
+
+    pub fn create_note_in_workspace(
+        &self,
+        workspace_id: &str,
+        title: &str,
+        tags: &[&str],
+    ) -> Result<Item, DesktopError> {
+        if workspace_id.trim().is_empty() {
+            return Err(DesktopError::InvalidConfig(
+                "A workspace must be selected before creating notes".to_string(),
+            ));
+        }
+        let props = if tags.is_empty() {
+            None
+        } else {
+            Some(json!({ "tags": tags }))
+        };
+        self.create_item(&CreateItemInput {
+            item_type: "note".to_string(),
+            title: title.to_string(),
+            parent_id: Some(workspace_id.to_string()),
+            properties: props,
+            content: Some(json!({ "type": "doc", "content": [{ "type": "paragraph" }] })),
+        })
+    }
+
+    pub fn ensure_daily_note_in_workspace(
+        &self,
+        items: &[Item],
+        workspace_id: &str,
+        date_str: &str,
+    ) -> Result<(Item, Vec<Item>), DesktopError> {
+        if workspace_id.trim().is_empty() {
+            return Err(DesktopError::InvalidConfig(
+                "A workspace must be selected before opening Today's Daily Note".to_string(),
+            ));
+        }
+        if let Some(existing) = find_daily_note_in_workspace(items, workspace_id, date_str) {
+            return Ok((existing.clone(), Vec::new()));
+        }
+
+        let mut created_items = Vec::new();
+        let daily_root = items
+            .iter()
+            .find(|i| {
+                i.item_type == "folder"
+                    && i.parent_id.as_deref() == Some(workspace_id)
+                    && (i.properties.get("system_folder").and_then(|v| v.as_str()) == Some("daily-root")
+                        || i.title.trim() == "Daily Notes")
+            })
+            .cloned();
+
+        let root_id = match daily_root {
+            Some(r) => r.id,
+            None => {
+                let r = self.create_item(&CreateItemInput {
+                    item_type: "folder".to_string(),
+                    title: "Daily Notes".to_string(),
+                    parent_id: Some(workspace_id.to_string()),
+                    properties: Some(json!({ "system_folder": "daily-root", "tags": ["daily"] })),
+                    content: Some(json!({})),
+                })?;
+                let id = r.id.clone();
+                created_items.push(r);
+                id
+            }
+        };
+
+        let month_key = if date_str.len() >= 7 {
+            &date_str[..7]
+        } else {
+            "Archive"
+        };
+        let month_folder = items
+            .iter()
+            .find(|i| {
+                i.item_type == "folder"
+                    && i.parent_id.as_deref() == Some(root_id.as_str())
+                    && (i.properties.get("daily_month").and_then(|v| v.as_str()) == Some(month_key)
+                        || i.title.trim() == month_key)
+            })
+            .cloned();
+
+        let month_id = match month_folder {
+            Some(m) => m.id,
+            None => {
+                let m = self.create_item(&CreateItemInput {
+                    item_type: "folder".to_string(),
+                    title: month_key.to_string(),
+                    parent_id: Some(root_id),
+                    properties: Some(json!({
+                        "system_folder": "daily-month",
+                        "daily_month": month_key,
+                        "tags": ["daily"]
+                    })),
+                    content: Some(json!({})),
+                })?;
+                let id = m.id.clone();
+                created_items.push(m);
+                id
+            }
+        };
+
+        let note = self.create_item(&CreateItemInput {
+            item_type: "note".to_string(),
+            title: date_str.to_string(),
+            parent_id: Some(month_id),
+            properties: Some(json!({
+                "is_daily": true,
+                "daily_date": date_str,
+                "tags": ["daily"]
+            })),
+            content: Some(json!({
+                "type": "doc",
+                "content": [
+                    { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "Focus" }] },
+                    { "type": "paragraph" },
+                    { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "Tasks" }] },
+                    {
+                        "type": "taskList",
+                        "content": [
+                            {
+                                "type": "taskItem",
+                                "attrs": { "checked": false },
+                                "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Plan today" }] }]
+                            }
+                        ]
+                    },
+                    { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "Log" }] },
+                    { "type": "paragraph" }
+                ]
+            })),
+        })?;
+        created_items.push(note.clone());
+        Ok((note, created_items))
+    }
+
     pub fn update_item(&self, item_id: &str, patch: &UpdateItemInput) -> Result<Item, DesktopError> {
         let val = serde_json::to_value(patch).map_err(|e| DesktopError::Parse(e.to_string()))?;
         self.json_request("PATCH", &format!("/api/v1/items/{item_id}"), Some(&val))
@@ -210,6 +362,89 @@ pub fn root_workspace_for_item(items: &[Item], item_id: &str) -> Option<String> 
         cursor = items.iter().find(|i| i.id == parent_id)?;
     }
     None
+}
+
+pub fn list_workspaces(items: &[Item]) -> Vec<&Item> {
+    let mut ws: Vec<&Item> = items
+        .iter()
+        .filter(|i| i.item_type == "workspace")
+        .collect();
+    ws.sort_by_key(|a| a.title.to_ascii_lowercase());
+    ws
+}
+
+pub fn workspace_is_locked(locks: &[WorkspaceLockStatus], ws_id: &str) -> bool {
+    locks
+        .iter()
+        .any(|l| l.workspace_id == ws_id && l.is_locked && !l.is_unlocked)
+}
+
+pub fn resolve_active_workspace<'a>(
+    items: &'a [Item],
+    locks: &[WorkspaceLockStatus],
+    preferred_ws_id: Option<&str>,
+) -> Option<&'a Item> {
+    let workspaces = list_workspaces(items);
+    if workspaces.is_empty() {
+        return None;
+    }
+    if let Some(pref) = preferred_ws_id {
+        if let Some(found) = workspaces.iter().find(|w| w.id == pref) {
+            return Some(*found);
+        }
+    }
+    if let Some(unlocked) = workspaces
+        .iter()
+        .find(|w| !workspace_is_locked(locks, &w.id))
+    {
+        return Some(*unlocked);
+    }
+    Some(workspaces[0])
+}
+
+pub fn notes_in_workspace<'a>(items: &'a [Item], workspace_id: &str) -> Vec<&'a Item> {
+    let mut notes: Vec<&Item> = items
+        .iter()
+        .filter(|i| {
+            i.item_type == "note"
+                && root_workspace_for_item(items, &i.id).as_deref() == Some(workspace_id)
+        })
+        .collect();
+    notes.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+    notes
+}
+
+pub fn note_folder_path(items: &[Item], item: &Item) -> String {
+    let mut parts = Vec::new();
+    let mut cursor_parent = item.parent_id.as_deref();
+    for _ in 0..32 {
+        let Some(pid) = cursor_parent else { break };
+        let Some(parent) = items.iter().find(|i| i.id == pid) else {
+            break;
+        };
+        if parent.item_type == "workspace" {
+            break;
+        }
+        parts.push(if parent.title.trim().is_empty() {
+            "Untitled Folder"
+        } else {
+            parent.title.as_str()
+        });
+        cursor_parent = parent.parent_id.as_deref();
+    }
+    parts.reverse();
+    parts.join(" / ")
+}
+
+pub fn find_daily_note_in_workspace<'a>(
+    items: &'a [Item],
+    workspace_id: &str,
+    date_str: &str,
+) -> Option<&'a Item> {
+    notes_in_workspace(items, workspace_id).into_iter().find(|n| {
+        n.title.trim() == date_str
+            || n.properties.get("daily_date").and_then(|v| v.as_str()) == Some(date_str)
+    })
 }
 
 #[cfg(test)]
@@ -370,6 +605,110 @@ mod tests {
         let calls = transport.calls.borrow();
         assert!(calls[0].2.as_deref().unwrap().contains("\"recovery\":true"));
         assert!(calls[1].1.ends_with("/api/v1/workspaces/relock-all"));
-        assert!(calls[2].1.contains("platform=windows&version_code=100"));
+        assert!(calls[2].1.contains("platform=windows&version_code=101"));
+    }
+
+    fn make_item(id: &str, item_type: &str, title: &str, parent_id: Option<&str>) -> Item {
+        Item {
+            id: id.to_string(),
+            item_type: item_type.to_string(),
+            title: title.to_string(),
+            parent_id: parent_id.map(str::to_string),
+            owner_id: Some("u1".into()),
+            owner_username: Some("ishan".into()),
+            access_role: Some("owner".into()),
+            properties: json!({}),
+            content: json!({}),
+            search_text: String::new(),
+            sort_order: 0,
+            is_archived: false,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn resolves_active_workspace_filters_notes_and_creates_daily_notes_inside_selected_workspace() {
+        let ws1 = make_item("ws-1", "workspace", "Personal", None);
+        let ws2 = make_item("ws-2", "workspace", "Work", None);
+        let fld = make_item("fld-1", "folder", "Projects", Some("ws-2"));
+        let note_ws1 = make_item("n-1", "note", "Personal Note", Some("ws-1"));
+        let note_ws2 = make_item("n-2", "note", "Work Spec", Some("fld-1"));
+        let note_gen = make_item("n-gen", "note", "General", None);
+        let items = vec![
+            ws1,
+            ws2,
+            fld,
+            note_ws1,
+            note_ws2.clone(),
+            note_gen,
+        ];
+        let locks = vec![WorkspaceLockStatus {
+            workspace_id: "ws-1".into(),
+            title: "Personal".into(),
+            is_owner: true,
+            is_locked: true,
+            is_unlocked: false,
+            unlocked_until: None,
+        }];
+
+        let picked = resolve_active_workspace(&items, &locks, None).unwrap();
+        assert_eq!(picked.id, "ws-2");
+
+        let explicit = resolve_active_workspace(&items, &locks, Some("ws-1")).unwrap();
+        assert_eq!(explicit.id, "ws-1");
+
+        let work_notes = notes_in_workspace(&items, "ws-2");
+        assert_eq!(work_notes.len(), 1);
+        assert_eq!(work_notes[0].id, "n-2");
+        assert_eq!(note_folder_path(&items, &note_ws2), "Projects");
+
+        let seq = std::cell::Cell::new(0);
+        let transport = MockTransport {
+            calls: RefCell::new(Vec::new()),
+            responder: Box::new(move |method, url, body| {
+                assert_eq!(method, "POST");
+                assert!(url.ends_with("/api/v1/items"));
+                let parsed: Value = serde_json::from_str(body.unwrap()).unwrap();
+                let n = seq.get() + 1;
+                seq.set(n);
+                HttpResponse {
+                    status: 201,
+                    body: json!({
+                        "id": format!("created-{n}"),
+                        "type": parsed["type"],
+                        "title": parsed["title"],
+                        "parent_id": parsed["parent_id"],
+                        "owner_id": "u1",
+                        "owner_username": "ishan",
+                        "access_role": "owner",
+                        "properties": parsed.get("properties").cloned().unwrap_or(json!({})),
+                        "content": parsed.get("content").cloned().unwrap_or(json!({})),
+                        "search_text": "",
+                        "sort_order": n,
+                        "is_archived": false,
+                        "created_at": n,
+                        "updated_at": n
+                    })
+                    .to_string()
+                    .into_bytes(),
+                }
+            }),
+        };
+
+        let client = DesktopApiClient::new("https://notes.algosculptor.com", Some("tok"), &transport);
+        assert!(client.create_note_in_workspace("", "No WS", &[]).is_err());
+
+        let (daily, created) = client
+            .ensure_daily_note_in_workspace(&items, "ws-2", "2026-12-17")
+            .unwrap();
+        assert_eq!(created.len(), 3); // Daily Notes -> 2026-12 -> 2026-12-17 inside ws-2!
+        assert_eq!(created[0].title, "Daily Notes");
+        assert_eq!(created[0].parent_id.as_deref(), Some("ws-2"));
+        assert_eq!(created[1].title, "2026-12");
+        assert_eq!(created[1].parent_id.as_deref(), Some("created-1"));
+        assert_eq!(daily.title, "2026-12-17");
+        assert_eq!(daily.parent_id.as_deref(), Some("created-2"));
+        assert_eq!(daily.properties["tags"], json!(["daily"]));
     }
 }

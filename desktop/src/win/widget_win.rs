@@ -1,11 +1,12 @@
 use crate::core::config::WidgetConfig;
 use crate::win::tray::{
-    WM_APP_HIDE_WIDGET, WM_APP_TOGGLE_WIDGET_TOP, WM_APP_WIDGET_ACTION, WM_APP_WIDGET_MOVED,
+    WM_APP_HIDE_WIDGET, WM_APP_SWITCH_WORKSPACE, WM_APP_TOGGLE_WIDGET_TOP,
+    WM_APP_WIDGET_ACTION, WM_APP_WIDGET_MOVED,
 };
 use crate::win::{
     apply_font, create_title_font, create_ui_font, enable_dark_chrome, set_always_on_top,
     set_hwnd_text, utf16, COLOR_ACCENT_SOFT, COLOR_BG, COLOR_BORDER, COLOR_MUTED, COLOR_SURFACE,
-    COLOR_TEXT,
+    COLOR_TEXT, COLOR_WARN,
 };
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -34,6 +35,7 @@ pub const ACTION_SEARCH: usize = 104;
 pub const ACTION_LOCK_ALL: usize = 105;
 const BTN_PIN: usize = 201;
 const BTN_HIDE: usize = 202;
+const BTN_SWITCH_WS: usize = 203;
 
 struct WidgetState {
     tray_hwnd: HWND,
@@ -41,9 +43,12 @@ struct WidgetState {
     locked_count: usize,
     total_locked_configured: usize,
     username: String,
+    active_ws_title: String,
+    active_ws_locked: bool,
     actions: Vec<String>,
     action_buttons: Vec<(usize, HWND)>,
     btn_pin: HWND,
+    btn_switch_ws: HWND,
     bg_brush: HBRUSH,
     surface_brush: HBRUSH,
     font_title: HFONT,
@@ -105,13 +110,15 @@ fn action_meta(key: &str) -> Option<(usize, &'static str)> {
 
 fn compute_widget_height(action_count: usize) -> i32 {
     let rows = action_count.max(1) as i32;
-    68 + rows * 34 + 12
+    74 + rows * 34 + 28
 }
 
 pub fn create_or_show_widget(
     tray_hwnd: HWND,
     cfg: &WidgetConfig,
     username: &str,
+    active_ws_title: Option<&str>,
+    active_ws_locked: bool,
     locked_count: usize,
     total_locked_configured: usize,
 ) -> HWND {
@@ -126,7 +133,7 @@ pub fn create_or_show_widget(
         };
         let cls = utf16(WIDGET_CLASS);
         let title = utf16("NoteCraft Widget");
-        let w = cfg.width.max(268);
+        let w = cfg.width.max(284);
         let h = compute_widget_height(cfg.actions.len());
 
         let hwnd = CreateWindowExW(
@@ -184,15 +191,35 @@ pub fn create_or_show_widget(
         );
         apply_font(btn_hide, font_ui);
 
+        let switch_txt = utf16("Switch");
+        let btn_switch_ws = CreateWindowExW(
+            0,
+            btn_cls.as_ptr(),
+            switch_txt.as_ptr(),
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON as u32,
+            w - 72,
+            40,
+            58,
+            22,
+            hwnd,
+            BTN_SWITCH_WS as _,
+            hinst,
+            std::ptr::null(),
+        );
+        apply_font(btn_switch_ws, font_ui);
+
         let state = Box::new(WidgetState {
             tray_hwnd,
             always_on_top: cfg.always_on_top,
             locked_count,
             total_locked_configured,
             username: username.to_string(),
+            active_ws_title: active_ws_title.unwrap_or("No Workspace").to_string(),
+            active_ws_locked,
             actions: cfg.actions.clone(),
             action_buttons: Vec::new(),
             btn_pin,
+            btn_switch_ws,
             bg_brush,
             surface_brush,
             font_title,
@@ -216,6 +243,8 @@ pub unsafe fn update_widget(
     hwnd: HWND,
     cfg: &WidgetConfig,
     username: &str,
+    active_ws_title: Option<&str>,
+    active_ws_locked: bool,
     locked_count: usize,
     total_locked_configured: usize,
 ) {
@@ -231,6 +260,8 @@ pub unsafe fn update_widget(
     state.locked_count = locked_count;
     state.total_locked_configured = total_locked_configured;
     state.username = username.to_string();
+    state.active_ws_title = active_ws_title.unwrap_or("No Workspace").to_string();
+    state.active_ws_locked = active_ws_locked;
     set_hwnd_text(
         state.btn_pin,
         if cfg.always_on_top { "Pinned" } else { "Pin" },
@@ -239,7 +270,7 @@ pub unsafe fn update_widget(
 
     if state.actions != cfg.actions {
         state.actions = cfg.actions.clone();
-        let w = cfg.width.max(268);
+        let w = cfg.width.max(284);
         let h = compute_widget_height(cfg.actions.len());
         SetWindowPos(
             hwnd,
@@ -250,6 +281,7 @@ pub unsafe fn update_widget(
             h,
             windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
+        let _ = state.btn_switch_ws;
         rebuild_action_buttons(hwnd, state);
     }
     InvalidateRect(hwnd, std::ptr::null(), 1);
@@ -270,7 +302,7 @@ unsafe fn rebuild_action_buttons(hwnd: HWND, state: &mut WidgetState) {
     GetClientRect(hwnd, &mut rc);
     let w = (rc.right - rc.left).max(260);
     let btn_cls = utf16("BUTTON");
-    let mut y = 68;
+    let mut y = 74;
     for act in &state.actions {
         if let Some((cmd_id, label)) = action_meta(act) {
             let txt = utf16(label);
@@ -355,6 +387,10 @@ unsafe extern "system" fn widget_wnd_proc(
                         PostMessageW(state.tray_hwnd, WM_APP_HIDE_WIDGET, 0, 0);
                         return 0;
                     }
+                    BTN_SWITCH_WS => {
+                        PostMessageW(state.tray_hwnd, WM_APP_SWITCH_WORKSPACE, 0, 0);
+                        return 0;
+                    }
                     ACTION_NEW_NOTE | ACTION_TODAY | ACTION_STICKY_PAD | ACTION_SEARCH
                     | ACTION_LOCK_ALL => {
                         PostMessageW(state.tray_hwnd, WM_APP_WIDGET_ACTION, cmd, 0);
@@ -423,6 +459,34 @@ unsafe extern "system" fn widget_wnd_proc(
                 );
 
                 SelectObject(hdc, state.font_ui as _);
+                let ws_label = if state.active_ws_locked {
+                    format!("WS: {} [Locked]", state.active_ws_title)
+                } else {
+                    format!("WS: {}", state.active_ws_title)
+                };
+                SetTextColor(
+                    hdc,
+                    if state.active_ws_locked {
+                        COLOR_WARN
+                    } else {
+                        COLOR_ACCENT_SOFT
+                    },
+                );
+                let mut ws_rc = RECT {
+                    left: 14,
+                    top: 40,
+                    right: rc.right - 78,
+                    bottom: 62,
+                };
+                let ws_w = utf16(&ws_label);
+                DrawTextW(
+                    hdc,
+                    ws_w.as_ptr(),
+                    -1,
+                    &mut ws_rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                );
+
                 let status_str = if state.username.is_empty() {
                     "Not signed in".to_string()
                 } else if state.total_locked_configured == 0 {
@@ -442,9 +506,9 @@ unsafe extern "system" fn widget_wnd_proc(
                 );
                 let mut status_rc = RECT {
                     left: 14,
-                    top: 40,
+                    top: rc.bottom - 24,
                     right: rc.right - 14,
-                    bottom: 62,
+                    bottom: rc.bottom - 4,
                 };
                 let status_w = utf16(&status_str);
                 DrawTextW(

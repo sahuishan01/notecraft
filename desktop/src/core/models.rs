@@ -156,6 +156,6 @@ mod tests {
         assert_eq!(parse_semver_version_code("0.1.0"), 100);
         assert_eq!(parse_semver_version_code("v0.1.2"), 102);
         assert_eq!(parse_semver_version_code("1.2.3-rc1"), 10203);
-        assert_eq!(current_version_code(), 100);
+        assert_eq!(current_version_code(), 101);
     }
 }

@@ -1,5 +1,6 @@
 use crate::core::config::normalize_server_url;
-use crate::core::models::Item;
+use crate::core::models::{Item, WorkspaceLockStatus};
+use crate::core::sync::{note_folder_path, notes_in_workspace, workspace_is_locked};
 use crate::win::{
     apply_font, create_title_font, create_ui_font, enable_dark_chrome, get_hwnd_text,
     set_hwnd_text, utf16, COLOR_BG, COLOR_EDIT_BG, COLOR_SURFACE, COLOR_TEXT,
@@ -14,17 +15,17 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::BST_CHECKED;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW,
-    MessageBoxW, RegisterClassExW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, BM_GETCHECK, BM_SETCHECK,
-    BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
-    BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, IDC_ARROW, LBS_NOTIFY,
-    LBN_DBLCLK, LB_ADDSTRING, LB_GETCURSEL, MB_ICONWARNING, MB_OK, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG,
-    WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WNDCLASSEXW,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, MessageBoxW, RegisterClassExW,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage,
+    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CBN_SELCHANGE,
+    CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, ES_AUTOHSCROLL, ES_PASSWORD,
+    GWLP_USERDATA, IDC_ARROW, LBS_NOTIFY, LBN_DBLCLK, LB_ADDSTRING, LB_GETCURSEL,
+    LB_RESETCONTENT, LB_SETCURSEL, MB_ICONWARNING, MB_OK, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DESTROY, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 
 pub struct LoginPromptResult {
@@ -34,8 +35,14 @@ pub struct LoginPromptResult {
 }
 
 pub enum PickNoteResult {
-    NewNote(String),
-    ExistingNote(String),
+    NewNote { workspace_id: String, title: String },
+    ExistingNote { workspace_id: String, item_id: String },
+    CreateWorkspaceRequested,
+}
+
+pub enum WorkspaceSelectAction {
+    SelectWorkspace(String),
+    CreateNewWorkspace,
 }
 
 static REGISTER_DLG: Once = Once::new();
@@ -98,11 +105,29 @@ struct UnlockState {
 }
 
 struct PickNoteState {
+    combo_ws: HWND,
     edit_new: HWND,
     listbox: HWND,
-    item_ids: Vec<String>,
+    workspace_ids: Vec<String>,
+    selected_ws_idx: usize,
+    all_items: Vec<Item>,
+    locks: Vec<WorkspaceLockStatus>,
+    filtered_item_ids: Vec<String>,
     done: bool,
     result: Option<PickNoteResult>,
+}
+
+struct CreateWorkspaceState {
+    edit_name: HWND,
+    done: bool,
+    result: Option<String>,
+}
+
+struct SelectWorkspaceState {
+    listbox: HWND,
+    workspace_ids: Vec<String>,
+    done: bool,
+    result: Option<WorkspaceSelectAction>,
 }
 
 struct CustomizeWidgetState {
@@ -115,6 +140,8 @@ enum ModalKind {
     Login(LoginState),
     Unlock(UnlockState),
     PickNote(PickNoteState),
+    CreateWorkspace(CreateWorkspaceState),
+    SelectWorkspace(SelectWorkspaceState),
     CustomizeWidget(CustomizeWidgetState),
 }
 
@@ -303,6 +330,9 @@ const ID_OK: usize = 1;
 const ID_CANCEL: usize = 2;
 const ID_CREATE_NEW: usize = 1001;
 const ID_PICK_LIST: usize = 1002;
+const ID_WS_COMBO: usize = 1003;
+const ID_NEW_WORKSPACE: usize = 1004;
+const ID_WS_LIST: usize = 1005;
 
 pub fn prompt_login(owner: HWND, default_url: &str) -> Option<LoginPromptResult> {
     let mut host = ModalHost {
@@ -412,27 +442,72 @@ pub fn prompt_workspace_unlock(
     }
 }
 
-pub fn prompt_pick_note(owner: HWND, notes: &[&Item]) -> Option<PickNoteResult> {
-    let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
+pub fn prompt_create_workspace(owner: HWND) -> Option<String> {
     let mut host = ModalHost {
         colors: DialogColors::new(),
-        kind: ModalKind::PickNote(PickNoteState {
-            edit_new: std::ptr::null_mut(),
-            listbox: std::ptr::null_mut(),
-            item_ids: ids,
+        kind: ModalKind::CreateWorkspace(CreateWorkspaceState {
+            edit_name: std::ptr::null_mut(),
             done: false,
             result: None,
         }),
     };
-    let dlg = spawn_centered_modal(owner, "Pin Note as Sticky Pad", 420, 380, &mut host);
+    let dlg = spawn_centered_modal(owner, "Create Workspace", 360, 195, &mut host);
     let f = host.colors.font_ui;
     let ft = host.colors.font_title;
-    create_label(dlg, "Create New Sticky or Pin Existing Note", Bounds { x: 16, y: 12, w: 370, h: 22 }, ft);
-    create_label(dlg, "New Note Title", Bounds { x: 16, y: 42, w: 240, h: 18 }, f);
-    let edit_new = create_edit(dlg, "Quick Sticky", Bounds { x: 16, y: 62, w: 250, h: 26 }, 0, f);
-    create_btn(dlg, ID_CREATE_NEW, "Create & Pin", Bounds { x: 274, y: 61, w: 114, h: 28 }, false, f);
+    create_label(dlg, "New NoteCraft Workspace", Bounds { x: 18, y: 14, w: 310, h: 24 }, ft);
+    create_label(
+        dlg,
+        "Notes and sticky pads live inside a workspace.",
+        Bounds { x: 18, y: 42, w: 320, h: 18 },
+        f,
+    );
+    let edit_name = create_edit(dlg, "Personal", Bounds { x: 18, y: 68, w: 306, h: 26 }, 0, f);
+    create_btn(dlg, ID_CANCEL, "Cancel", Bounds { x: 120, y: 112, w: 90, h: 28 }, false, f);
+    create_btn(dlg, ID_OK, "Create", Bounds { x: 220, y: 112, w: 104, h: 28 }, true, f);
 
-    create_label(dlg, "Or pick an existing unlocked note:", Bounds { x: 16, y: 100, w: 360, h: 18 }, f);
+    if let ModalKind::CreateWorkspace(ref mut s) = host.kind {
+        s.edit_name = edit_name;
+    }
+    unsafe {
+        SetFocus(edit_name);
+    }
+    run_modal_loop(owner, dlg, |h| match &h.kind {
+        ModalKind::CreateWorkspace(s) => s.done,
+        _ => true,
+    });
+    match host.kind {
+        ModalKind::CreateWorkspace(mut s) => s.result.take(),
+        _ => None,
+    }
+}
+
+pub fn prompt_select_workspace(
+    owner: HWND,
+    workspaces: &[&Item],
+    locks: &[WorkspaceLockStatus],
+    current_ws_id: Option<&str>,
+) -> Option<WorkspaceSelectAction> {
+    let ws_ids: Vec<String> = workspaces.iter().map(|w| w.id.clone()).collect();
+    let mut host = ModalHost {
+        colors: DialogColors::new(),
+        kind: ModalKind::SelectWorkspace(SelectWorkspaceState {
+            listbox: std::ptr::null_mut(),
+            workspace_ids: ws_ids,
+            done: false,
+            result: None,
+        }),
+    };
+    let dlg = spawn_centered_modal(owner, "Select Active Workspace", 380, 320, &mut host);
+    let f = host.colors.font_ui;
+    let ft = host.colors.font_title;
+    create_label(dlg, "Active Workspace", Bounds { x: 16, y: 12, w: 330, h: 24 }, ft);
+    create_label(
+        dlg,
+        "New notes, daily notes & stickies are saved inside this workspace:",
+        Bounds { x: 16, y: 38, w: 344, h: 18 },
+        f,
+    );
+
     let lb_cls = utf16("LISTBOX");
     let listbox = unsafe {
         CreateWindowExW(
@@ -441,9 +516,196 @@ pub fn prompt_pick_note(owner: HWND, notes: &[&Item]) -> Option<PickNoteResult> 
             std::ptr::null(),
             WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY as u32,
             16,
-            122,
-            372,
+            62,
+            332,
             170,
+            dlg,
+            ID_WS_LIST as _,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    unsafe { apply_font(listbox, f) };
+
+    let mut active_idx = 0usize;
+    for (idx, ws) in workspaces.iter().enumerate() {
+        let is_active = current_ws_id == Some(ws.id.as_str());
+        if is_active {
+            active_idx = idx;
+        }
+        let lock_tag = if workspace_is_locked(locks, &ws.id) {
+            " [Locked]"
+        } else if locks.iter().any(|l| l.workspace_id == ws.id && l.is_locked) {
+            " [Unlocked]"
+        } else {
+            ""
+        };
+        let active_tag = if is_active { " (Active)" } else { "" };
+        let title = if ws.title.trim().is_empty() {
+            "Untitled Workspace"
+        } else {
+            &ws.title
+        };
+        let label = utf16(&format!("{title}{lock_tag}{active_tag}"));
+        unsafe {
+            SendMessageW(listbox, LB_ADDSTRING, 0, label.as_ptr() as LPARAM);
+        }
+    }
+    if !workspaces.is_empty() {
+        unsafe {
+            SendMessageW(listbox, LB_SETCURSEL, active_idx, 0);
+        }
+    }
+
+    create_btn(
+        dlg,
+        ID_NEW_WORKSPACE,
+        "+ New WS",
+        Bounds { x: 16, y: 242, w: 96, h: 28 },
+        false,
+        f,
+    );
+    create_btn(dlg, ID_CANCEL, "Cancel", Bounds { x: 160, y: 242, w: 84, h: 28 }, false, f);
+    create_btn(dlg, ID_OK, "Select", Bounds { x: 254, y: 242, w: 94, h: 28 }, true, f);
+
+    if let ModalKind::SelectWorkspace(ref mut s) = host.kind {
+        s.listbox = listbox;
+    }
+    run_modal_loop(owner, dlg, |h| match &h.kind {
+        ModalKind::SelectWorkspace(s) => s.done,
+        _ => true,
+    });
+    match host.kind {
+        ModalKind::SelectWorkspace(mut s) => s.result.take(),
+        _ => None,
+    }
+}
+
+unsafe fn populate_pick_note_listbox(s: &mut PickNoteState) {
+    SendMessageW(s.listbox, LB_RESETCONTENT, 0, 0);
+    s.filtered_item_ids.clear();
+    let Some(ws_id) = s.workspace_ids.get(s.selected_ws_idx) else {
+        return;
+    };
+    if workspace_is_locked(&s.locks, ws_id) {
+        let msg = utf16("(Workspace locked — unlock or pick another workspace)");
+        SendMessageW(s.listbox, LB_ADDSTRING, 0, msg.as_ptr() as LPARAM);
+        return;
+    }
+    for note in notes_in_workspace(&s.all_items, ws_id) {
+        s.filtered_item_ids.push(note.id.clone());
+        let title = if note.title.trim().is_empty() {
+            "Untitled Note"
+        } else {
+            &note.title
+        };
+        let path = note_folder_path(&s.all_items, note);
+        let label = if path.is_empty() {
+            title.to_string()
+        } else {
+            format!("{title}  [{path}]")
+        };
+        let label_w = utf16(&label);
+        SendMessageW(s.listbox, LB_ADDSTRING, 0, label_w.as_ptr() as LPARAM);
+    }
+}
+
+pub fn prompt_pick_note(
+    owner: HWND,
+    all_items: &[Item],
+    workspaces: &[&Item],
+    locks: &[WorkspaceLockStatus],
+    initial_ws_id: Option<&str>,
+) -> Option<PickNoteResult> {
+    let ws_ids: Vec<String> = workspaces.iter().map(|w| w.id.clone()).collect();
+    let initial_idx = initial_ws_id
+        .and_then(|id| ws_ids.iter().position(|w| w == id))
+        .unwrap_or(0);
+    let mut host = ModalHost {
+        colors: DialogColors::new(),
+        kind: ModalKind::PickNote(PickNoteState {
+            combo_ws: std::ptr::null_mut(),
+            edit_new: std::ptr::null_mut(),
+            listbox: std::ptr::null_mut(),
+            workspace_ids: ws_ids,
+            selected_ws_idx: initial_idx,
+            all_items: all_items.to_vec(),
+            locks: locks.to_vec(),
+            filtered_item_ids: Vec::new(),
+            done: false,
+            result: None,
+        }),
+    };
+    let dlg = spawn_centered_modal(owner, "Pin Note as Sticky Pad", 440, 420, &mut host);
+    let f = host.colors.font_ui;
+    let ft = host.colors.font_title;
+    create_label(dlg, "Create or Pin Sticky Note", Bounds { x: 16, y: 12, w: 390, h: 22 }, ft);
+    create_label(dlg, "Workspace", Bounds { x: 16, y: 40, w: 200, h: 18 }, f);
+
+    let cb_cls = utf16("COMBOBOX");
+    let combo_ws = unsafe {
+        CreateWindowExW(
+            0,
+            cb_cls.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST as u32,
+            16,
+            60,
+            306,
+            180,
+            dlg,
+            ID_WS_COMBO as _,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    unsafe { apply_font(combo_ws, f) };
+    for ws in workspaces {
+        let title = if ws.title.trim().is_empty() {
+            "Untitled Workspace"
+        } else {
+            &ws.title
+        };
+        let suffix = if workspace_is_locked(locks, &ws.id) {
+            " [Locked]"
+        } else {
+            ""
+        };
+        let label = utf16(&format!("{title}{suffix}"));
+        unsafe {
+            SendMessageW(combo_ws, CB_ADDSTRING, 0, label.as_ptr() as LPARAM);
+        }
+    }
+    if !workspaces.is_empty() {
+        unsafe {
+            SendMessageW(combo_ws, CB_SETCURSEL, initial_idx, 0);
+        }
+    }
+    create_btn(
+        dlg,
+        ID_NEW_WORKSPACE,
+        "+ New WS",
+        Bounds { x: 328, y: 59, w: 82, h: 25 },
+        false,
+        f,
+    );
+
+    create_label(dlg, "New Note Title (created inside workspace above)", Bounds { x: 16, y: 94, w: 380, h: 18 }, f);
+    let edit_new = create_edit(dlg, "Quick Sticky", Bounds { x: 16, y: 114, w: 274, h: 26 }, 0, f);
+    create_btn(dlg, ID_CREATE_NEW, "Create & Pin", Bounds { x: 298, y: 113, w: 112, h: 28 }, false, f);
+
+    create_label(dlg, "Or pick a note inside selected workspace:", Bounds { x: 16, y: 150, w: 380, h: 18 }, f);
+    let lb_cls = utf16("LISTBOX");
+    let listbox = unsafe {
+        CreateWindowExW(
+            0,
+            lb_cls.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY as u32,
+            16,
+            172,
+            394,
+            162,
             dlg,
             ID_PICK_LIST as _,
             std::ptr::null_mut(),
@@ -451,23 +713,15 @@ pub fn prompt_pick_note(owner: HWND, notes: &[&Item]) -> Option<PickNoteResult> 
         )
     };
     unsafe { apply_font(listbox, f) };
-    for note in notes {
-        let label = utf16(if note.title.trim().is_empty() {
-            "Untitled Note"
-        } else {
-            &note.title
-        });
-        unsafe {
-            SendMessageW(listbox, LB_ADDSTRING, 0, label.as_ptr() as LPARAM);
-        }
-    }
 
-    create_btn(dlg, ID_CANCEL, "Cancel", Bounds { x: 198, y: 304, w: 90, h: 28 }, false, f);
-    create_btn(dlg, ID_OK, "Pin Selected", Bounds { x: 296, y: 304, w: 92, h: 28 }, true, f);
+    create_btn(dlg, ID_CANCEL, "Cancel", Bounds { x: 218, y: 344, w: 90, h: 28 }, false, f);
+    create_btn(dlg, ID_OK, "Pin Selected", Bounds { x: 316, y: 344, w: 94, h: 28 }, true, f);
 
     if let ModalKind::PickNote(ref mut s) = host.kind {
+        s.combo_ws = combo_ws;
         s.edit_new = edit_new;
         s.listbox = listbox;
+        unsafe { populate_pick_note_listbox(s) };
     }
 
     run_modal_loop(owner, dlg, |h| match &h.kind {
@@ -650,21 +904,81 @@ unsafe extern "system" fn dlg_wnd_proc(
                             s.done = true;
                             return 0;
                         }
-                        if id == ID_CREATE_NEW {
-                            let title = get_hwnd_text(s.edit_new).trim().to_string();
-                            s.result = Some(PickNoteResult::NewNote(if title.is_empty() {
-                                "Quick Sticky".to_string()
-                            } else {
-                                title
-                            }));
+                        if id == ID_WS_COMBO && code == CBN_SELCHANGE {
+                            let idx = SendMessageW(s.combo_ws, CB_GETCURSEL, 0, 0);
+                            if idx >= 0 && (idx as usize) < s.workspace_ids.len() {
+                                s.selected_ws_idx = idx as usize;
+                                populate_pick_note_listbox(s);
+                            }
+                            return 0;
+                        }
+                        if id == ID_NEW_WORKSPACE {
+                            s.result = Some(PickNoteResult::CreateWorkspaceRequested);
                             s.done = true;
+                            return 0;
+                        }
+                        if id == ID_CREATE_NEW {
+                            if let Some(ws_id) = s.workspace_ids.get(s.selected_ws_idx).cloned() {
+                                let title = get_hwnd_text(s.edit_new).trim().to_string();
+                                s.result = Some(PickNoteResult::NewNote {
+                                    workspace_id: ws_id,
+                                    title: if title.is_empty() {
+                                        "Quick Sticky".to_string()
+                                    } else {
+                                        title
+                                    },
+                                });
+                                s.done = true;
+                            }
                             return 0;
                         }
                         if id == ID_OK || (id == ID_PICK_LIST && code == LBN_DBLCLK) {
                             let idx = SendMessageW(s.listbox, LB_GETCURSEL, 0, 0);
-                            if idx >= 0 && (idx as usize) < s.item_ids.len() {
-                                s.result = Some(PickNoteResult::ExistingNote(
-                                    s.item_ids[idx as usize].clone(),
+                            if idx >= 0 && (idx as usize) < s.filtered_item_ids.len() {
+                                if let Some(ws_id) = s.workspace_ids.get(s.selected_ws_idx).cloned() {
+                                    s.result = Some(PickNoteResult::ExistingNote {
+                                        workspace_id: ws_id,
+                                        item_id: s.filtered_item_ids[idx as usize].clone(),
+                                    });
+                                    s.done = true;
+                                }
+                            }
+                            return 0;
+                        }
+                    }
+                    ModalKind::CreateWorkspace(s) => {
+                        if id == ID_CANCEL {
+                            s.result = None;
+                            s.done = true;
+                            return 0;
+                        }
+                        if id == ID_OK {
+                            let name = get_hwnd_text(s.edit_name).trim().to_string();
+                            s.result = Some(if name.is_empty() {
+                                "Personal".to_string()
+                            } else {
+                                name
+                            });
+                            s.done = true;
+                            return 0;
+                        }
+                    }
+                    ModalKind::SelectWorkspace(s) => {
+                        if id == ID_CANCEL {
+                            s.result = None;
+                            s.done = true;
+                            return 0;
+                        }
+                        if id == ID_NEW_WORKSPACE {
+                            s.result = Some(WorkspaceSelectAction::CreateNewWorkspace);
+                            s.done = true;
+                            return 0;
+                        }
+                        if id == ID_OK || (id == ID_WS_LIST && code == LBN_DBLCLK) {
+                            let idx = SendMessageW(s.listbox, LB_GETCURSEL, 0, 0);
+                            if idx >= 0 && (idx as usize) < s.workspace_ids.len() {
+                                s.result = Some(WorkspaceSelectAction::SelectWorkspace(
+                                    s.workspace_ids[idx as usize].clone(),
                                 ));
                                 s.done = true;
                             }
@@ -713,6 +1027,14 @@ fn mark_cancelled(kind: &mut ModalKind) {
             s.done = true;
         }
         ModalKind::PickNote(s) => {
+            s.result = None;
+            s.done = true;
+        }
+        ModalKind::CreateWorkspace(s) => {
+            s.result = None;
+            s.done = true;
+        }
+        ModalKind::SelectWorkspace(s) => {
             s.result = None;
             s.done = true;
         }
