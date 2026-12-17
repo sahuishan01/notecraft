@@ -8,7 +8,7 @@ Last updated: 2026-12-17
   - `notecraft.service`: serves `backend/target/release/notecraft-server` and `web/dist` on `127.0.0.1:8150`
   - `caddy.service`: reverse proxy + TLS termination
   - `github-runner@notecraft.service`: self-hosted Actions runner (`heaven` label) for Android CI & signed releases
-- **Latest Android Release**: Tag `android-v0.3.0` (`VersionCode: 9`), signed APK + AAB + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via live OTA (`/api/v1/app/update`).
+- **Latest Android Release**: Tag `android-v0.3.2` (`VersionCode: 11`), signed APK + AAB + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via live OTA (`/api/v1/app/update`).
 
 ## Implemented Scope
 - **Baseline Platform & Plugins**: Auth (`Argon2id` + `HttpOnly` sessions), multi-user quotas (500 MiB default), user/anonymous read-only sharing, Admin Panel, `plugin-whiteboard`, `plugin-database`, `plugin-backlinks`, `plugin-daily-notes`, `plugin-search`, `plugin-export`.
