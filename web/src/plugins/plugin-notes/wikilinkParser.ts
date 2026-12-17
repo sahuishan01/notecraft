@@ -1,6 +1,19 @@
 import type { Item } from '../../sdk';
 
 const WIKILINK_RE = /\[\[([^\[\]]+?)\]\]/g;
+const INLINE_TAG_RE = /(?:^|[\s(])#([a-zA-Z][a-zA-Z0-9/_-]{0,39})/g;
+
+export function extractInlineTags(text: string): string[] {
+  const seen = new Set<string>();
+  for (const match of text.matchAll(INLINE_TAG_RE)) {
+    const raw = (match[1] ?? '')
+      .replace(/\/+/g, '/')
+      .replace(/^\/|\/$/g, '')
+      .toLowerCase();
+    if (raw) seen.add(raw);
+  }
+  return [...seen].sort();
+}
 
 export function extractWikilinkTitles(text: string): string[] {
   const seen = new Set<string>();

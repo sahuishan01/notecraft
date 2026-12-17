@@ -286,7 +286,38 @@ pub async fn update_item(
 
     let title = input.title.unwrap_or(old_title);
     let parent_id = match input.parent_id {
-        Some(p) => p,
+        Some(Some(ref pid)) => {
+            if pid == &id {
+                return Err(AppError::BadRequest("cannot move item into itself".into()));
+            }
+            let target_access = resolve_access_tx(&mut tx, pid, &user.id).await?;
+            if target_access.access_role != "owner" && target_access.access_role != "edit" {
+                return Err(AppError::Forbidden(
+                    "edit permission required on target parent".into(),
+                ));
+            }
+            // Walk ancestors to block moving a folder inside its own descendant
+            let mut cursor: Option<String> = Some(pid.clone());
+            let mut visited = HashSet::new();
+            while let Some(curr) = cursor {
+                if curr == id {
+                    return Err(AppError::BadRequest(
+                        "cannot move item into its own descendant".into(),
+                    ));
+                }
+                if !visited.insert(curr.clone()) {
+                    break;
+                }
+                let parent_row: Option<(Option<String>,)> =
+                    sqlx::query_as("SELECT parent_id FROM items WHERE id = ?")
+                        .bind(&curr)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                cursor = parent_row.and_then(|(p,)| p);
+            }
+            Some(pid.clone())
+        }
+        Some(None) => None,
         None => old_parent_id,
     };
     let properties_json = match input.properties {
@@ -361,21 +392,35 @@ pub async fn delete_item(
         ));
     }
 
+    let item_parent_row: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT parent_id FROM items WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let promoted_parent_id = item_parent_row.and_then(|(p,)| p);
+
     let attachment_paths = if let Some(axum::extract::Extension(ref dir)) = att_dir {
         crate::routes::attachments::collect_item_attachment_paths(&mut tx, &dir.0, &id).await?
     } else {
         Vec::new()
     };
 
+    // Preserve child folders/notes/boards by moving them up one level; only delete child 'record' rows.
+    sqlx::query("UPDATE items SET parent_id = ? WHERE parent_id = ? AND type != 'record'")
+        .bind(&promoted_parent_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+
     sqlx::query(
-        "DELETE FROM items_fts WHERE item_id = ? OR item_id IN (SELECT id FROM items WHERE parent_id = ?)",
+        "DELETE FROM items_fts WHERE item_id = ? OR item_id IN (SELECT id FROM items WHERE parent_id = ? AND type = 'record')",
     )
     .bind(&id)
     .bind(&id)
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query("DELETE FROM items WHERE parent_id = ?")
+    sqlx::query("DELETE FROM items WHERE parent_id = ? AND type = 'record'")
         .bind(&id)
         .execute(&mut *tx)
         .await?;

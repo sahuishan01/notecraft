@@ -74,9 +74,18 @@ pub struct CreateItemInput {
     pub search_text: Option<String>,
 }
 
+fn deserialize_optional_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateItemInput {
     pub title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub parent_id: Option<Option<String>>,
     pub properties: Option<Value>,
     pub content: Option<Value>,

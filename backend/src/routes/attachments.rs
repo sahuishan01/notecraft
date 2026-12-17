@@ -502,7 +502,7 @@ pub async fn collect_item_attachment_paths(
     item_id: &str,
 ) -> Result<Vec<PathBuf>, AppError> {
     let rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT storage_path FROM attachments WHERE item_id = ? OR item_id IN (SELECT id FROM items WHERE parent_id = ?)",
+        "SELECT storage_path FROM attachments WHERE item_id = ? OR item_id IN (SELECT id FROM items WHERE parent_id = ? AND type = 'record')",
     )
     .bind(item_id)
     .bind(item_id)

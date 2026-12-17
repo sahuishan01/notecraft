@@ -35,12 +35,13 @@ Plugin-first workspace combining the best of **Obsidian**, **AFFiNE**, and **Not
 
 ## Phase 2: Knowledge Graph, Navigation & Properties
 
+- [x] Workspaces, Infinite Folder Nesting & Auto-Grouped Daily Notes (`workspace` + nested `folder` hierarchy, cycle guard & safe child promotion on delete, auto-grouping Daily Notes into `Daily Notes / YYYY-MM`, bottom-right Quick Action FAB replacement for sidebar create grid)
+- [x] Tags View & `#tag` parser (inline `#nested/tag` extraction, sidebar `[Folders | Tags]` tree, manual tagging modal & `#tag` search)
 - [ ] Interactive Graph View (force-directed note/board/database connection map with filters & zoom)
-- [ ] Tags View & `#tag` parser (inline `#nested/tag` extraction, sidebar frequency tree, click-to-filter)
 - [ ] Outgoing Links panel (linked items + unlinked mention suggestions in active note)
 - [ ] Hover Page Preview / Center Peek (`Shift+Click` / hover preview on `[[wikilink]]` without leaving context)
 - [ ] Typed Page Properties panel (frontmatter-style `text`, `number`, `date`, `select`, `tags`, `url`, `checkbox` fields)
-- [ ] Bookmarks / Favorites & Workspaces (pin notes/searches, save/restore split pane & drawer layouts)
+- [ ] Bookmarks / Favorites & Saved Split Layouts (pin notes/searches, save/restore split pane & drawer layouts)
 - [ ] Note Composer & Quick Switcher (merge notes, extract selection to new note, `Ctrl+O` fast file switcher, Random Note)
 - [ ] Multi-Column Layouts & Synced / Transcluded Blocks (`[[note#heading]]` live embeds & side-by-side Split View)
 - [ ] Note Version History / File Recovery (automatic snapshot checkpoints & diff/rollback)

@@ -82,6 +82,30 @@ export function QuickActionFab({
                   <span>New {t.label}</span>
                 </button>
               ))}
+              <button
+                type="button"
+                role="menuitem"
+                className="nc-fab-item"
+                onClick={() => {
+                  onClose();
+                  void onCreateItem('folder');
+                }}
+              >
+                <Icon name="folder" size={15} />
+                <span>New Folder</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="nc-fab-item"
+                onClick={() => {
+                  onClose();
+                  void onCreateItem('workspace');
+                }}
+              >
+                <Icon name="workspace" size={15} />
+                <span>New Workspace</span>
+              </button>
             </div>
           )}
 

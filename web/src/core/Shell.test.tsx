@@ -440,4 +440,162 @@ describe('Shell & AuthGate responsive UI', () => {
       await checkForWebUpdate({ currentSrc: '/assets/index-OLD111.js', fetchFn: errFetch }),
     ).toBe(false);
   });
+
+  it('removes left-sidebar Create grid and supports Workspaces, nested Folders, and Tag grouping', async () => {
+    const serverItems = [
+      {
+        id: 'ws-1',
+        type: 'workspace',
+        title: 'Engineering',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 1,
+        updated_at: 10,
+      },
+      {
+        id: 'fld-1',
+        type: 'folder',
+        title: 'Architecture',
+        parent_id: 'ws-1',
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 2,
+        updated_at: 20,
+      },
+      {
+        id: 'fld-2',
+        type: 'folder',
+        title: 'RFCs',
+        parent_id: 'fld-1',
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 3,
+        updated_at: 30,
+      },
+      {
+        id: 'note-1',
+        type: 'note',
+        title: 'API Spec',
+        parent_id: 'fld-2',
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: { tags: ['backend/rust'], inline_tags: ['security'] },
+        content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '#security' }] }] },
+        search_text: 'security',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 4,
+        updated_at: 40,
+      },
+      {
+        id: 'note-outside',
+        type: 'note',
+        title: 'Grocery List',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: { type: 'doc', content: [] },
+        search_text: '',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 5,
+        updated_at: 5,
+      },
+    ];
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items' && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify(serverItems), { status: 200 });
+      }
+      if (url.startsWith('/api/v1/items/fld-1') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body));
+        const updated = { ...serverItems[1]!, ...body };
+        return new Response(JSON.stringify(updated), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await waitFor(() => expect(screen.getAllByText('API Spec').length).toBeGreaterThan(0));
+
+    // Left sidebar Create box must no longer appear
+    expect(screen.queryByText('Create')).toBeNull();
+
+    // Workspace filter scopes tree cleanly to Engineering
+    const wsSelect = screen.getByLabelText('Active workspace');
+    expect(screen.getByText('Grocery List')).toBeTruthy();
+    fireEvent.change(wsSelect, { target: { value: 'ws-1' } });
+    expect(screen.queryByText('Grocery List')).toBeNull();
+    expect(screen.getAllByText('RFCs').length).toBeGreaterThan(0);
+
+    // Collapsing Architecture hides nested RFCs subfolder
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Architecture' }));
+    expect(screen.queryByText('RFCs')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Architecture' }));
+    expect(screen.getAllByText('RFCs').length).toBeGreaterThan(0);
+
+    // Clicking Tags tab groups items by nested #tags
+    fireEvent.click(screen.getByRole('tab', { name: /Tags/i }));
+    await screen.findByText('backend');
+    expect(screen.getByText('rust')).toBeTruthy();
+    expect(screen.getByText('security')).toBeTruthy();
+
+    // Organizing an item allows renaming/moving/tagging
+    fireEvent.click(screen.getByRole('tab', { name: /Folders/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Organize Architecture' }));
+    await screen.findByRole('heading', { name: /Organize & Tag/i });
+    fireEvent.change(screen.getByLabelText('New tag name'), { target: { value: 'Infra/Core' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Tag' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/items/fld-1',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('infra/core'),
+        }),
+      ),
+    );
+  });
 });

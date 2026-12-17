@@ -28,7 +28,7 @@ import {
   type SlashTriggerMatch,
 } from './slashCommands';
 import { SlashKeyExtension, SlashMenu, type SlashKeyDelegate } from './SlashMenu';
-import { extractWikilinkTitles, resolveWikilinkIds } from './wikilinkParser';
+import { extractInlineTags, extractWikilinkTitles, resolveWikilinkIds } from './wikilinkParser';
 
 interface SlashMenuState {
   match: SlashTriggerMatch;
@@ -62,6 +62,8 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
   const mountedRef = useRef(true);
   const titleRef = useRef(title);
   titleRef.current = title;
+  const propsRef = useRef<Record<string, unknown>>(item.properties);
+  propsRef.current = item.properties;
   const editorRef = useRef<Editor | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingPickKindRef = useRef<'image' | 'pdf' | 'file'>('file');
@@ -87,11 +89,17 @@ export function NoteEditor({ item, host, readOnly = false, onChange }: ItemEdito
   ) => {
     if (mountedRef.current) setSaving(true);
     try {
-      await onChange({
+      const nextInlineTags = extractInlineTags(plainText);
+      const saved = await onChange({
         title: nextTitle || 'Untitled',
         content: json,
         search_text: plainText,
+        properties: {
+          ...propsRef.current,
+          inline_tags: nextInlineTags,
+        },
       });
+      propsRef.current = saved.properties;
 
       const titles = extractWikilinkTitles(plainText);
       if (titles.length > 0) {

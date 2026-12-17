@@ -2,7 +2,7 @@ import { Fragment, createElement } from 'react';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { extractWikilinkTitles, resolveWikilinkIds } from './wikilinkParser';
+import { extractInlineTags, extractWikilinkTitles, resolveWikilinkIds } from './wikilinkParser';
 import { detectSlashQuery, filterSlashCommands, SLASH_COMMANDS } from './slashCommands';
 import { computeWordStats, extractOutlineFromDoc } from './outlineStore';
 import { formatDuration, formatFileSize, resolveAttachmentUrl } from './attachmentApi';
@@ -50,6 +50,14 @@ describe('wikilinkParser', () => {
   it('extracts unique wikilink titles and supports aliases', () => {
     const text = 'See [[Architecture]], [[architecture]], [[Design Doc|doc]], and [[]].';
     expect(extractWikilinkTitles(text)).toEqual(['Architecture', 'Design Doc']);
+  });
+
+  it('extracts unique inline #tags incl. nested tags and skips hex/numbers', () => {
+    expect(extractInlineTags('Working on #Notecraft and #project/Alpha #123 #1d211f (#work)')).toEqual([
+      'notecraft',
+      'project/alpha',
+      'work',
+    ]);
   });
 
   it('resolves titles to matching item IDs case-insensitively', () => {

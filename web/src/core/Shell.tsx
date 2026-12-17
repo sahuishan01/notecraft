@@ -1,9 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
 import type { Item, UpdateItemInput } from '../sdk';
 import { api, formatBytes, type AuthUser } from './api';
 import { AuthGate } from './AuthGate';
 import { CommandPalette } from './CommandPalette';
+import { FolderView } from './FolderView';
+import {
+  buildItemMap,
+  buildTagHierarchy,
+  buildWorkspaceTree,
+  getItemAncestors,
+  getItemTags,
+  isContainerType,
+  isDescendantOf,
+  type FolderTreeNode,
+  type TagTreeNode,
+} from './hierarchy';
 import { Icon } from './icons';
+import { OrganizeModal } from './OrganizeModal';
 import { PluginHost, type NotificationToast } from './pluginHost';
 import { PublicShareView } from './PublicShareView';
 import { QuickActionFab } from './QuickActionFab';
@@ -50,6 +63,13 @@ function AuthenticatedShell() {
   const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | 'all'>('all');
+  const [navMode, setNavMode] = useState<'folders' | 'tags'>('folders');
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+  const [workspaceDraft, setWorkspaceDraft] = useState('');
+  const [organizeItemId, setOrganizeItemId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | 'root' | null>(null);
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
   const [loading, setLoading] = useState(true);
   const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
@@ -89,7 +109,9 @@ function AuthenticatedShell() {
       ]);
       host.initAll(remotePlugins);
       setItems(fetchedItems);
-      const firstRoot = fetchedItems.find((i) => i.type !== 'record');
+      const firstRoot =
+        fetchedItems.find((i) => i.type !== 'record' && !isContainerType(i.type)) ??
+        fetchedItems.find((i) => i.type !== 'record');
       if (firstRoot) setActiveId(firstRoot.id);
 
       const params = new URLSearchParams(window.location.search);
@@ -141,8 +163,19 @@ function AuthenticatedShell() {
       void refreshUserQuota();
     });
     const unsubDeleted = host.events.on('item:deleted', ({ id }) => {
-      setItems((prev) => prev.filter((i) => i.id !== id));
+      setItems((prev) => {
+        const removed = prev.find((i) => i.id === id);
+        const promotedParent = removed?.parent_id ?? null;
+        return prev
+          .filter(
+            (i) =>
+              i.id !== id &&
+              !(removed?.type === 'database' && i.parent_id === id && i.type === 'record'),
+          )
+          .map((i) => (i.parent_id === id ? { ...i, parent_id: promotedParent } : i));
+      });
       setActiveId((curr) => (curr === id ? null : curr));
+      setActiveWorkspaceId((curr) => (curr === id ? 'all' : curr));
       void refreshUserQuota();
     });
     const unsubOpen = host.events.on('ui:open-item', ({ id }) => {
@@ -192,6 +225,8 @@ function AuthenticatedShell() {
         setRightDrawerOpen(false);
         setConfirmDeleteId(null);
         setFabOpen(false);
+        setOrganizeItemId(null);
+        setCreatingWorkspace(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -206,20 +241,103 @@ function AuthenticatedShell() {
   const rootItems = items.filter((i) => i.type !== 'record');
   const ownedItems = rootItems.filter((i) => (i.access_role ?? 'owner') === 'owner');
   const sharedItems = rootItems.filter((i) => (i.access_role ?? 'owner') !== 'owner');
+  const workspaces = ownedItems
+    .filter((i) => i.type === 'workspace')
+    .sort((a, b) => a.title.localeCompare(b.title));
+  const itemsById = buildItemMap(rootItems);
   const activeItem = items.find((i) => i.id === activeId) ?? null;
   const activeTypeReg = activeItem ? host.getItemType(activeItem.type) : undefined;
   const isReadOnly = activeItem?.access_role === 'view';
+  const organizeTarget = organizeItemId ? (items.find((i) => i.id === organizeItemId) ?? null) : null;
 
-  const handleCreateItem = async (type: string) => {
+  const resolveDefaultParentId = (type: string): string | null => {
+    if (type === 'workspace') return null;
+    if (activeItem && isContainerType(activeItem.type) && (activeItem.access_role ?? 'owner') !== 'view') {
+      return activeItem.id;
+    }
+    if (activeItem?.parent_id && (activeItem.access_role ?? 'owner') !== 'view') {
+      const parentContainer = itemsById.get(activeItem.parent_id);
+      if (parentContainer && isContainerType(parentContainer.type)) {
+        return parentContainer.id;
+      }
+    }
+    return activeWorkspaceId === 'all' ? null : activeWorkspaceId;
+  };
+
+  const handleCreateItem = async (type: string, explicitParentId?: string | null) => {
     const reg = host.getItemType(type);
+    const parentId = explicitParentId !== undefined ? explicitParentId : resolveDefaultParentId(type);
+    const fallbackTitle =
+      type === 'workspace'
+        ? 'Untitled Workspace'
+        : type === 'folder'
+          ? 'Untitled Folder'
+          : (reg?.defaultTitle ?? `New ${type}`);
+
     try {
       const created = await scopedHost.items.create({
         type,
-        title: reg?.defaultTitle ?? `New ${type}`,
+        title: fallbackTitle,
+        parent_id: parentId,
         content: reg?.defaultContent ?? {},
       });
+      if (parentId) {
+        setCollapsedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(parentId);
+          return next;
+        });
+      }
+      if (type === 'workspace') {
+        setActiveWorkspaceId(created.id);
+      }
       setActiveId(created.id);
-      setLeftDrawerOpen(false);
+      if (!isContainerType(type)) {
+        setLeftDrawerOpen(false);
+      }
+    } catch (err) {
+      notify((err as Error).message, 'error');
+    }
+  };
+
+  const handleCreateWorkspaceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = workspaceDraft.trim();
+    if (!title) return;
+    try {
+      const created = await scopedHost.items.create({
+        type: 'workspace',
+        title,
+        parent_id: null,
+        content: {},
+      });
+      setWorkspaceDraft('');
+      setCreatingWorkspace(false);
+      setActiveWorkspaceId(created.id);
+      setNavMode('folders');
+    } catch (err) {
+      notify((err as Error).message, 'error');
+    }
+  };
+
+  const handleMoveItem = async (movingId: string, nextParentId: string | null) => {
+    const moving = itemsById.get(movingId);
+    if (!moving) return;
+    if (moving.type === 'workspace' && nextParentId !== null) return;
+    if (moving.parent_id === nextParentId) return;
+    if (nextParentId && isDescendantOf(itemsById, nextParentId, movingId)) {
+      notify('Cannot move a folder inside itself', 'error');
+      return;
+    }
+    try {
+      await scopedHost.items.update(movingId, { parent_id: nextParentId });
+      if (nextParentId) {
+        setCollapsedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(nextParentId);
+          return next;
+        });
+      }
     } catch (err) {
       notify((err as Error).message, 'error');
     }
@@ -282,28 +400,99 @@ function AuthenticatedShell() {
     Math.round((user.used_bytes / Math.max(1, user.quota_bytes)) * 100),
   );
 
-  const renderSidebarRow = (item: Item) => {
+  const toggleCollapsed = (id: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const renderSidebarRow = (
+    item: Item,
+    depth = 0,
+    hasChildren = false,
+  ) => {
     const reg = host.getItemType(item.type);
+    const isContainer = isContainerType(item.type);
+    const isExpanded = !collapsedIds.has(item.id);
     const selected = item.id === activeId;
     const isOwner = (item.access_role ?? 'owner') === 'owner';
     const confirming = confirmDeleteId === item.id;
+    const tags = getItemTags(item);
+    const iconName =
+      item.type === 'workspace'
+        ? 'workspace'
+        : item.type === 'folder'
+          ? isExpanded && hasChildren
+            ? 'folderOpen'
+            : 'folder'
+          : (reg?.icon ?? 'note');
 
     return (
       <div
         key={item.id}
-        className={`nc-nav-item ${selected ? 'nc-nav-item--active' : ''}`}
+        className={`nc-nav-item ${selected ? 'nc-nav-item--active' : ''} ${
+          dragOverId === item.id ? 'nc-nav-item--drop' : ''
+        }`}
+        style={depth > 0 ? { paddingLeft: `${Math.min(depth * 14 + 6, 76)}px` } : undefined}
+        draggable={isOwner}
+        onDragStart={(e) => {
+          if (!isOwner) return;
+          e.dataTransfer.setData('text/notecraft-item', item.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
+        onDragOver={(e) => {
+          if (!isContainer || (item.access_role ?? 'owner') === 'view') return;
+          if (!e.dataTransfer.types.includes('text/notecraft-item')) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setDragOverId(item.id);
+        }}
+        onDragLeave={() => {
+          if (dragOverId === item.id) setDragOverId(null);
+        }}
+        onDrop={(e) => {
+          if (!isContainer || (item.access_role ?? 'owner') === 'view') return;
+          const draggedId = e.dataTransfer.getData('text/notecraft-item');
+          setDragOverId(null);
+          if (!draggedId || draggedId === item.id) return;
+          e.preventDefault();
+          e.stopPropagation();
+          void handleMoveItem(draggedId, item.id);
+        }}
       >
+        {isContainer && (
+          <button
+            type="button"
+            className={`nc-tree-chevron ${isExpanded ? 'nc-tree-chevron--open' : ''}`}
+            aria-label={isExpanded ? `Collapse ${item.title}` : `Expand ${item.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleCollapsed(item.id);
+            }}
+          >
+            <Icon name="chevronRight" size={13} />
+          </button>
+        )}
+
         <button
           type="button"
           className="nc-nav-item-main"
           onClick={() => {
             setActiveId(item.id);
-            setLeftDrawerOpen(false);
+            if (!isContainer) {
+              setLeftDrawerOpen(false);
+            }
             setConfirmDeleteId(null);
           }}
         >
-          <Icon name={reg?.icon ?? 'note'} size={15} />
+          <Icon name={iconName} size={15} />
           <span className="nc-nav-item-title">{item.title || 'Untitled'}</span>
+          {tags.length > 0 && navMode === 'folders' && (
+            <span className="nc-nav-subtag">#{tags[0]}</span>
+          )}
         </button>
 
         {isOwner ? (
@@ -328,15 +517,27 @@ function AuthenticatedShell() {
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              className="nc-icon-btn"
-              style={{ width: '28px', height: '28px' }}
-              aria-label={`Delete ${item.title}`}
-              onClick={() => setConfirmDeleteId(item.id)}
-            >
-              <Icon name="trash" size={14} />
-            </button>
+            <div className="nc-nav-actions">
+              <button
+                type="button"
+                className="nc-icon-btn"
+                style={{ width: '24px', height: '24px' }}
+                aria-label={`Organize ${item.title}`}
+                title="Move folder or manage tags"
+                onClick={() => setOrganizeItemId(item.id)}
+              >
+                <Icon name="organize" size={13} />
+              </button>
+              <button
+                type="button"
+                className="nc-icon-btn"
+                style={{ width: '24px', height: '24px' }}
+                aria-label={`Delete ${item.title}`}
+                onClick={() => setConfirmDeleteId(item.id)}
+              >
+                <Icon name="trash" size={13} />
+              </button>
+            </div>
           )
         ) : (
           <span className="nc-pill">{item.access_role}</span>
@@ -344,6 +545,68 @@ function AuthenticatedShell() {
       </div>
     );
   };
+
+  const renderFolderTreeNodes = (nodes: FolderTreeNode[]): ReactNode =>
+    nodes.map((node) => {
+      const hasChildren = node.children.length > 0;
+      const expanded = !collapsedIds.has(node.item.id);
+      return (
+        <div key={node.item.id}>
+          {renderSidebarRow(node.item, node.depth, hasChildren)}
+          {hasChildren && expanded && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              {renderFolderTreeNodes(node.children)}
+            </div>
+          )}
+        </div>
+      );
+    });
+
+  const renderTagTreeNodes = (nodes: TagTreeNode[], depth = 0): ReactNode =>
+    nodes.map((node) => {
+      const tagCollapseKey = `tag:${node.fullPath}`;
+      const expanded = !collapsedIds.has(tagCollapseKey);
+      return (
+        <div key={tagCollapseKey}>
+          <div
+            className="nc-nav-item"
+            style={depth > 0 ? { paddingLeft: `${Math.min(depth * 14 + 6, 72)}px` } : undefined}
+          >
+            <button
+              type="button"
+              className={`nc-tree-chevron ${expanded ? 'nc-tree-chevron--open' : ''}`}
+              aria-label={expanded ? `Collapse tag ${node.fullPath}` : `Expand tag ${node.fullPath}`}
+              onClick={() => toggleCollapsed(tagCollapseKey)}
+            >
+              <Icon name="chevronRight" size={13} />
+            </button>
+            <button
+              type="button"
+              className="nc-nav-item-main"
+              onClick={() => toggleCollapsed(tagCollapseKey)}
+            >
+              <Icon name="tag" size={14} />
+              <span className="nc-nav-item-title">{node.name}</span>
+            </button>
+            <span className="nc-pill">{node.totalCount}</span>
+          </div>
+
+          {expanded && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              {renderTagTreeNodes(node.children, depth + 1)}
+              {node.items.map((doc) => renderSidebarRow(doc, depth + 1, false))}
+            </div>
+          )}
+        </div>
+      );
+    });
+
+  const workspaceTree = buildWorkspaceTree(ownedItems, activeWorkspaceId);
+  const tagHierarchy = buildTagHierarchy(
+    activeWorkspaceId === 'all'
+      ? rootItems
+      : rootItems.filter((i) => isDescendantOf(itemsById, i.id, activeWorkspaceId)),
+  );
 
   const sidebarClasses = [
     'nc-sidebar',
@@ -354,7 +617,7 @@ function AuthenticatedShell() {
     .join(' ');
 
   const swipeConfig = {
-    disabled: settingsTab !== null || shareOpen || paletteOpen,
+    disabled: settingsTab !== null || shareOpen || paletteOpen || organizeItemId !== null,
     isMobile: window.innerWidth < 1024,
     leftOpen: leftDrawerOpen,
     rightOpen: rightDrawerOpen,
@@ -413,56 +676,171 @@ function AuthenticatedShell() {
           </div>
         </div>
 
-        <div className="nc-sidebar-section">
-          <div className="nc-section-label">Create</div>
-          <div className="nc-create-grid">
-            {itemTypes.map((t) => (
-              <button
-                key={t.type}
-                type="button"
-                className="nc-btn"
-                style={{ fontSize: '12px', padding: '6px 8px' }}
-                onClick={() => void handleCreateItem(t.type)}
-              >
-                <Icon name={t.icon} size={14} />
-                <span>{t.label}</span>
+        {/* Workspace Switcher & Group Mode (Folders vs Tags) */}
+        <div className="nc-sidebar-section" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div className="nc-ws-bar">
+            <select
+              className="nc-select"
+              aria-label="Active workspace"
+              style={{ flex: 1, fontSize: '12.5px', padding: '5px 8px' }}
+              value={activeWorkspaceId}
+              onChange={(e) => setActiveWorkspaceId(e.target.value as string | 'all')}
+            >
+              <option value="all">All Workspaces</option>
+              {workspaces.map((ws) => (
+                <option key={ws.id} value={ws.id}>
+                  {ws.title || 'Untitled Workspace'}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="nc-icon-btn"
+              style={{ width: '30px', height: '30px' }}
+              aria-label="New workspace"
+              title="Create workspace"
+              onClick={() => setCreatingWorkspace((v) => !v)}
+            >
+              <Icon name="plus" size={15} />
+            </button>
+          </div>
+
+          {creatingWorkspace && (
+            <form
+              onSubmit={(e) => void handleCreateWorkspaceSubmit(e)}
+              style={{ display: 'flex', gap: '6px' }}
+            >
+              <input
+                className="nc-input"
+                placeholder="Workspace name"
+                aria-label="Workspace name"
+                style={{ fontSize: '12.5px', padding: '5px 8px' }}
+                value={workspaceDraft}
+                autoFocus
+                onChange={(e) => setWorkspaceDraft(e.target.value)}
+              />
+              <button type="submit" className="nc-btn nc-btn-primary" style={{ fontSize: '12px', padding: '4px 8px' }}>
+                Add
               </button>
-            ))}
+            </form>
+          )}
+
+          <div className="nc-mode-bar">
+            <div className="nc-segmented" role="tablist" aria-label="Grouping mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={navMode === 'folders'}
+                className={`nc-seg-btn ${navMode === 'folders' ? 'nc-seg-btn--active' : ''}`}
+                onClick={() => setNavMode('folders')}
+              >
+                <Icon name="folder" size={13} />
+                <span>Folders</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={navMode === 'tags'}
+                className={`nc-seg-btn ${navMode === 'tags' ? 'nc-seg-btn--active' : ''}`}
+                onClick={() => setNavMode('tags')}
+              >
+                <Icon name="tag" size={13} />
+                <span>Tags</span>
+              </button>
+            </div>
+            {navMode === 'folders' && (
+              <button
+                type="button"
+                className="nc-icon-btn"
+                style={{ width: '30px', height: '30px' }}
+                aria-label="New folder"
+                title="Create folder"
+                onClick={() => void handleCreateItem('folder')}
+              >
+                <Icon name="folder" size={15} />
+              </button>
+            )}
           </div>
         </div>
 
-        {leftPanels.map((panel) => (
-          <div key={panel.id} className="nc-sidebar-section">
-            <div className="nc-section-label" style={{ marginBottom: '6px' }}>
-              {panel.title}
+        {navMode === 'folders' &&
+          leftPanels.map((panel) => (
+            <div key={panel.id} className="nc-sidebar-section">
+              <div className="nc-section-label" style={{ marginBottom: '6px' }}>
+                {panel.title}
+              </div>
+              <panel.Component activeItem={activeItem} host={scopedHost} />
             </div>
-            <panel.Component activeItem={activeItem} host={scopedHost} />
-          </div>
-        ))}
+          ))}
 
         <nav className="nc-sidebar-scroll" aria-label="Workspace items">
-          <div className="nc-section-label" style={{ marginBottom: '6px', paddingLeft: '4px' }}>
-            My Workspace ({ownedItems.length})
+          <div
+            className={`nc-section-label ${dragOverId === 'root' ? 'nc-nav-item--drop' : ''}`}
+            style={{ marginBottom: '6px', padding: '4px', borderRadius: 'var(--nc-radius-sm)' }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes('text/notecraft-item')) return;
+              e.preventDefault();
+              setDragOverId('root');
+            }}
+            onDragLeave={() => {
+              if (dragOverId === 'root') setDragOverId(null);
+            }}
+            onDrop={(e) => {
+              const draggedId = e.dataTransfer.getData('text/notecraft-item');
+              setDragOverId(null);
+              if (!draggedId) return;
+              e.preventDefault();
+              void handleMoveItem(
+                draggedId,
+                activeWorkspaceId === 'all' ? null : activeWorkspaceId,
+              );
+            }}
+          >
+            {navMode === 'tags'
+              ? `Tags (${tagHierarchy.groups.length})`
+              : activeWorkspaceId === 'all'
+                ? `My Workspace (${ownedItems.length})`
+                : `${itemsById.get(activeWorkspaceId)?.title || 'Workspace'}`}
           </div>
           {loading ? (
             <div className="nc-loader-wrap" style={{ minHeight: '90px', padding: '12px' }} role="status">
               <div className="nc-spinner" />
               <span>Loading workspace...</span>
             </div>
-          ) : ownedItems.length === 0 ? (
-            <div
-              style={{
-                color: 'var(--nc-text-muted)',
-                padding: '6px 4px',
-                fontSize: '13px',
-                marginBottom: '10px',
-              }}
-            >
-              No items yet. Create one above.
+          ) : navMode === 'folders' ? (
+            workspaceTree.length === 0 ? (
+              <div
+                style={{
+                  color: 'var(--nc-text-muted)',
+                  padding: '6px 4px',
+                  fontSize: '13px',
+                  marginBottom: '10px',
+                }}
+              >
+                No items yet. Use + at bottom right.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', marginBottom: '14px' }}>
+                {renderFolderTreeNodes(workspaceTree)}
+              </div>
+            )
+          ) : tagHierarchy.groups.length === 0 && tagHierarchy.untagged.length === 0 ? (
+            <div style={{ color: 'var(--nc-text-muted)', padding: '6px 4px', fontSize: '13px', marginBottom: '10px' }}>
+              No documents or tags yet.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', marginBottom: '14px' }}>
-              {ownedItems.map(renderSidebarRow)}
+              {renderTagTreeNodes(tagHierarchy.groups)}
+              {tagHierarchy.untagged.length > 0 && (
+                <div>
+                  <div className="nc-section-label" style={{ padding: '8px 4px 4px' }}>
+                    Untagged ({tagHierarchy.untagged.length})
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    {tagHierarchy.untagged.map((doc) => renderSidebarRow(doc, 0, false))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -472,7 +850,7 @@ function AuthenticatedShell() {
                 Shared With Me ({sharedItems.length})
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                {sharedItems.map(renderSidebarRow)}
+                {sharedItems.map((item) => renderSidebarRow(item, 0, false))}
               </div>
             </>
           )}
@@ -570,6 +948,18 @@ function AuthenticatedShell() {
               <Icon name="search" size={17} />
             </button>
 
+            {activeItem && (activeItem.access_role ?? 'owner') !== 'view' && (
+              <button
+                type="button"
+                className="nc-icon-btn"
+                aria-label="Organize and tag item"
+                title="Move folder or manage tags"
+                onClick={() => setOrganizeItemId(activeItem.id)}
+              >
+                <Icon name="organize" size={17} />
+              </button>
+            )}
+
             {activeItem && (activeItem.access_role ?? 'owner') === 'owner' && (
               <button
                 type="button"
@@ -616,6 +1006,18 @@ function AuthenticatedShell() {
                 ))}
               </div>
             </div>
+          ) : activeItem && isContainerType(activeItem.type) ? (
+            <FolderView
+              container={activeItem}
+              ancestors={getItemAncestors(itemsById, activeItem)}
+              childrenItems={rootItems.filter((c) => c.parent_id === activeItem.id)}
+              itemTypes={itemTypes}
+              readOnly={isReadOnly}
+              getIcon={(type) => host.getItemType(type)?.icon ?? 'note'}
+              onOpenItem={(id) => setActiveId(id)}
+              onCreateChild={(type, parentId) => void handleCreateItem(type, parentId)}
+              onOrganize={(target) => setOrganizeItemId(target.id)}
+            />
           ) : activeTypeReg ? (
             <activeTypeReg.Editor
               key={`${activeItem.id}-${isReadOnly ? 'ro' : 'rw'}`}
@@ -727,6 +1129,17 @@ function AuthenticatedShell() {
           item={activeItem}
           onClose={() => setShareOpen(false)}
           onNotify={notify}
+        />
+      )}
+
+      {organizeTarget && (
+        <OrganizeModal
+          item={organizeTarget}
+          allItems={rootItems}
+          onSave={async (id, patch) => {
+            await scopedHost.items.update(id, patch);
+          }}
+          onClose={() => setOrganizeItemId(null)}
         />
       )}
 

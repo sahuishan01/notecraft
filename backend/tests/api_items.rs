@@ -719,3 +719,173 @@ async fn attachments_quotas_range_xss_and_public_share_isolation() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn folder_nesting_unparent_cycle_guard_and_safe_delete() {
+    let pool = init_pool("sqlite::memory:").await.unwrap();
+    let app = build_router(pool, None);
+
+    let (status, _, admin_c) = send_req(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        None,
+        Some(json!({ "username": "owner", "password": "owner-password-1" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let c = admin_c.unwrap();
+
+    let (status, ws, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&c),
+        Some(json!({ "type": "workspace", "title": "Engineering" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ws_id = ws["id"].as_str().unwrap().to_string();
+
+    let (status, folder_a, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&c),
+        Some(json!({ "type": "folder", "title": "Projects", "parent_id": ws_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let folder_a_id = folder_a["id"].as_str().unwrap().to_string();
+
+    let (status, folder_b, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&c),
+        Some(json!({ "type": "folder", "title": "2026", "parent_id": folder_a_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let folder_b_id = folder_b["id"].as_str().unwrap().to_string();
+
+    let (status, note, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&c),
+        Some(json!({ "type": "note", "title": "Deep Note", "parent_id": folder_b_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let note_id = note["id"].as_str().unwrap().to_string();
+
+    // Explicit null clears parent_id back to root while omitted parent_id keeps current parent
+    let (status, unchanged, _) = send_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/items/{note_id}"),
+        Some(&c),
+        Some(json!({ "title": "Deep Note v2" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unchanged["parent_id"], folder_b_id);
+
+    let (status, unparented, _) = send_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/items/{note_id}"),
+        Some(&c),
+        Some(json!({ "parent_id": Value::Null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unparented["parent_id"], Value::Null);
+
+    // Cycle guards: self-parenting and moving parent into descendant must fail
+    let (status, _, _) = send_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/items/{folder_a_id}"),
+        Some(&c),
+        Some(json!({ "parent_id": folder_a_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _, _) = send_req(
+        &app,
+        "PATCH",
+        &format!("/api/v1/items/{folder_a_id}"),
+        Some(&c),
+        Some(json!({ "parent_id": folder_b_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Deleting Folder A promotes Folder B cleanly up to Workspace without deleting it
+    let (status, _, _) = send_req(
+        &app,
+        "DELETE",
+        &format!("/api/v1/items/{folder_a_id}"),
+        Some(&c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, promoted, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{folder_b_id}"),
+        Some(&c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(promoted["parent_id"], ws_id);
+
+    // Database deletion still cascades child record rows
+    let (status, db, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&c),
+        Some(json!({ "type": "database", "title": "Tasks" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let db_id = db["id"].as_str().unwrap().to_string();
+
+    let (status, rec, _) = send_req(
+        &app,
+        "POST",
+        "/api/v1/items",
+        Some(&c),
+        Some(json!({ "type": "record", "title": "Row 1", "parent_id": db_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let rec_id = rec["id"].as_str().unwrap().to_string();
+
+    let (status, _, _) = send_req(
+        &app,
+        "DELETE",
+        &format!("/api/v1/items/{db_id}"),
+        Some(&c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _, _) = send_req(
+        &app,
+        "GET",
+        &format!("/api/v1/items/{rec_id}"),
+        Some(&c),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

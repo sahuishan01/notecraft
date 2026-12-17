@@ -25,6 +25,12 @@ export type IconName =
   | 'settings'
   | 'upload'
   | 'download'
+  | 'folder'
+  | 'folderOpen'
+  | 'workspace'
+  | 'tag'
+  | 'chevronRight'
+  | 'organize'
   | 'brand';
 
 interface IconProps extends SVGProps<SVGSVGElement> {
@@ -57,6 +63,12 @@ const KNOWN_ICONS: Set<string> = new Set([
   'settings',
   'upload',
   'download',
+  'folder',
+  'folderOpen',
+  'workspace',
+  'tag',
+  'chevronRight',
+  'organize',
   'brand',
 ]);
 
@@ -244,6 +256,45 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
         <svg {...common}>
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
           <path d="M7 10l5 5 5-5M12 15V3" />
+        </svg>
+      );
+    case 'folder':
+      return (
+        <svg {...common}>
+          <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+        </svg>
+      );
+    case 'folderOpen':
+      return (
+        <svg {...common}>
+          <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
+        </svg>
+      );
+    case 'workspace':
+      return (
+        <svg {...common}>
+          <path d="m12 3 9 4.5-9 4.5-9-4.5Z" />
+          <path d="m3 12 9 4.5 9-4.5" />
+          <path d="m3 16.5 9 4.5 9-4.5" />
+        </svg>
+      );
+    case 'tag':
+      return (
+        <svg {...common}>
+          <path d="M12 2H5a2 2 0 0 0-2 2v7l9.29 9.29a1 1 0 0 0 1.42 0l6.58-6.58a1 1 0 0 0 0-1.42Z" />
+          <circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case 'chevronRight':
+      return (
+        <svg {...common}>
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      );
+    case 'organize':
+      return (
+        <svg {...common}>
+          <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4" />
         </svg>
       );
     case 'brand':
