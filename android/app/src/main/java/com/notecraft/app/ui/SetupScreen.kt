@@ -4,8 +4,11 @@ import android.app.StatusBarManager
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.Icon as AndroidIcon
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,9 +37,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -85,6 +90,8 @@ import kotlinx.coroutines.withContext
 
 private val SlateBg = Color(0xFF1D211F)
 private val SlateSurface = Color(0xFF242926)
+private val SlateSurface2 = Color(0xFF2D3330)
+private val SlateInputBg = Color(0xFF191D1B)
 private val SlateBorder = Color(0xFF38403C)
 private val AlabasterText = Color(0xFFE8E6DF)
 private val MutedText = Color(0xFFA3ABA4)
@@ -159,6 +166,13 @@ fun SetupScreen(
     var timeoutText by remember {
         mutableStateOf((initialConfig?.lockTimeoutMinutes ?: 5).toString())
     }
+    var inAppBubbleBarEnabled by remember {
+        mutableStateOf(initialConfig?.inAppBubbleBarEnabled ?: true)
+    }
+    var floatingBubblesEnabled by remember {
+        mutableStateOf(initialConfig?.floatingBubblesEnabled ?: false)
+    }
+    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var probing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var shortcutStatus by remember { mutableStateOf<String?>(null) }
@@ -166,12 +180,31 @@ fun SetupScreen(
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     val widgetStore = remember(context) { WidgetConfigStore(context) }
     val activeWidgets = remember(widgetRefreshKey) { widgetStore.listActiveWidgets() }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = AlabasterText,
+        unfocusedTextColor = AlabasterText,
+        focusedContainerColor = SlateInputBg,
+        unfocusedContainerColor = SlateInputBg,
+        focusedBorderColor = SageAccent,
+        unfocusedBorderColor = SlateBorder,
+        focusedLabelColor = SageAccent,
+        unfocusedLabelColor = MutedText,
+        cursorColor = SageAccent,
+    )
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = SageContrast,
+        checkedTrackColor = SageAccent,
+        uncheckedThumbColor = MutedText,
+        uncheckedTrackColor = SlateSurface2,
+        uncheckedBorderColor = SlateBorder,
+    )
     val lifecycleOwner = context as? LifecycleOwner
     DisposableEffect(lifecycleOwner) {
         if (lifecycleOwner == null) return@DisposableEffect onDispose {}
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 widgetRefreshKey += 1
+                hasOverlayPermission = Settings.canDrawOverlays(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -211,6 +244,7 @@ fun SetupScreen(
                 label = { Text("Server HTTPS URL") },
                 placeholder = { Text("https://notes.example.com") },
                 singleLine = true,
+                colors = fieldColors,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -295,7 +329,11 @@ fun SetupScreen(
                     Text("Biometric / Device Lock", color = AlabasterText, fontWeight = FontWeight.Medium)
                     Text("Auto-prompt authentication when locked", color = MutedText, style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = requireBiometric, onCheckedChange = { requireBiometric = it })
+                Switch(
+                    checked = requireBiometric,
+                    onCheckedChange = { requireBiometric = it },
+                    colors = switchColors,
+                )
             }
 
             if (requireBiometric) {
@@ -382,6 +420,7 @@ fun SetupScreen(
                             label = { Text("Custom minutes (1 - 1440)") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = fieldColors,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -397,7 +436,106 @@ fun SetupScreen(
                     Text("Block Screenshots (FLAG_SECURE)", color = AlabasterText, fontWeight = FontWeight.Medium)
                     Text("Hide screen from recordings & recents preview", color = MutedText, style = MaterialTheme.typography.bodySmall)
                 }
-                Switch(checked = flagSecure, onCheckedChange = { flagSecure = it })
+                Switch(
+                    checked = flagSecure,
+                    onCheckedChange = { flagSecure = it },
+                    colors = switchColors,
+                )
+            }
+        }
+    }
+
+    val openOverlaySettings = {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        )
+        runCatching { context.startActivity(intent) }
+        Unit
+    }
+
+    val bubblesCard: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SlateSurface, RoundedCornerShape(10.dp))
+                .border(1.dp, SlateBorder, RoundedCornerShape(10.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Floating Note & Sticky Bubbles",
+                color = AlabasterText,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Keep active sticky notes and opened workspace notes docked on the right side of your screen.",
+                color = MutedText,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Right-Edge Bubble (In-App)", color = AlabasterText, fontWeight = FontWeight.Medium)
+                    Text("Quick-switch opened notes & stickies inside NoteCraft", color = MutedText, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(
+                    checked = inAppBubbleBarEnabled,
+                    onCheckedChange = { inAppBubbleBarEnabled = it },
+                    colors = switchColors,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Floating Chat Bubble (Over Apps)", color = AlabasterText, fontWeight = FontWeight.Medium)
+                    Text("Always-on right-edge bubble over any Android app", color = MutedText, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(
+                    checked = floatingBubblesEnabled,
+                    onCheckedChange = { enabled ->
+                        floatingBubblesEnabled = enabled
+                        if (enabled && !Settings.canDrawOverlays(context)) {
+                            openOverlaySettings()
+                        }
+                    },
+                    colors = switchColors,
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SlateBg, RoundedCornerShape(8.dp))
+                    .border(
+                        1.dp,
+                        if (hasOverlayPermission) SageAccent else SlateBorder,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (hasOverlayPermission) {
+                        "Display over other apps: Granted"
+                    } else {
+                        "Display over other apps: Permission required"
+                    },
+                    color = if (hasOverlayPermission) SageAccent else MutedText,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!hasOverlayPermission) {
+                    OutlinedButton(onClick = { openOverlaySettings() }) {
+                        Text("Grant", color = SageAccent)
+                    }
+                }
             }
         }
     }
@@ -690,11 +828,13 @@ fun SetupScreen(
         }
 
         if (isSettingsMode) {
+            bubblesCard()
             lockCard()
             shortcutsAndUpdatesCard()
             serverCard()
         } else {
             serverCard()
+            bubblesCard()
             lockCard()
             shortcutsAndUpdatesCard()
         }
@@ -713,6 +853,8 @@ fun SetupScreen(
                         flagSecure = flagSecure,
                         lockMode = lockMode,
                         lockTimeoutMinutes = clampedMins,
+                        floatingBubblesEnabled = floatingBubblesEnabled,
+                        inAppBubbleBarEnabled = inAppBubbleBarEnabled,
                     ),
                 )
             },

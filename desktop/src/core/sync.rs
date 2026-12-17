@@ -452,9 +452,12 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    type CapturedCall = (String, String, Option<String>, Vec<(String, String)>);
+    type ResponderFn = Box<dyn Fn(&str, &str, Option<&str>) -> HttpResponse>;
+
     struct MockTransport {
-        calls: RefCell<Vec<(String, String, Option<String>, Vec<(String, String)>)>>,
-        responder: Box<dyn Fn(&str, &str, Option<&str>) -> HttpResponse>,
+        calls: RefCell<Vec<CapturedCall>>,
+        responder: ResponderFn,
     }
 
     impl ApiTransport for MockTransport {
@@ -605,7 +608,7 @@ mod tests {
         let calls = transport.calls.borrow();
         assert!(calls[0].2.as_deref().unwrap().contains("\"recovery\":true"));
         assert!(calls[1].1.ends_with("/api/v1/workspaces/relock-all"));
-        assert!(calls[2].1.contains("platform=windows&version_code=101"));
+        assert!(calls[2].1.contains("platform=windows&version_code=200"));
     }
 
     fn make_item(id: &str, item_type: &str, title: &str, parent_id: Option<&str>) -> Item {

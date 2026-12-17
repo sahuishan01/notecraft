@@ -1,6 +1,6 @@
 use crate::core::config::{
-    config_file_path, load_config_from, remove_sticky_layout, save_config_to, upsert_sticky_layout,
-    DesktopConfig, StickyWindowConfig,
+    config_file_path, load_config_from, remove_sticky_layout, save_config_to, set_note_compacted,
+    track_opened_note, upsert_sticky_layout, DesktopConfig, StickyWindowConfig,
 };
 use crate::core::models::{
     AppUpdateCheck, DesktopError, Item, WorkspaceLockStatus,
@@ -10,14 +10,15 @@ use crate::core::sync::{
     DesktopApiClient,
 };
 use crate::win::autostart::{is_autostart_enabled, set_autostart};
+use crate::win::bubble_win::{create_bubble_dock, get_work_area, update_bubble_dock, BubbleEntry};
 use crate::win::dialogs::{
     prompt_create_workspace, prompt_customize_widget, prompt_login, prompt_pick_note,
     prompt_select_workspace, prompt_workspace_unlock, PickNoteResult, WorkspaceSelectAction,
 };
 use crate::win::http::WinHttpTransport;
 use crate::win::sticky_win::{
-    create_sticky_window, set_sticky_status, sync_remote_item, wipe_and_close_sticky,
-    StickySavePayload,
+    compact_and_close_sticky, create_sticky_window, set_sticky_status, sync_remote_item,
+    wipe_and_close_sticky, StickySavePayload,
 };
 use crate::win::updater::download_and_launch_installer;
 use crate::win::vault::{clear_vault_session, load_vault_session, save_vault_session, VaultSession};
@@ -57,6 +58,13 @@ pub const WM_APP_STICKY_CLOSED: u32 = 0x8008;
 pub const WM_APP_STICKY_LAYOUT_CHANGED: u32 = 0x8009;
 pub const WM_APP_RELOCK_WORKSPACE_FROM_STICKY: u32 = 0x800A;
 pub const WM_APP_SWITCH_WORKSPACE: u32 = 0x800B;
+pub const WM_APP_WIDGET_COMPACT: u32 = 0x800C;
+pub const WM_APP_STICKY_COMPACT: u32 = 0x800D;
+pub const WM_APP_BUBBLE_CLICK_HUB: u32 = 0x800E;
+pub const WM_APP_BUBBLE_CLICK_NOTE: u32 = 0x800F;
+pub const WM_APP_BUBBLE_CLOSE_NOTE: u32 = 0x8010;
+pub const WM_APP_BUBBLE_CONTEXT: u32 = 0x8011;
+pub const WM_APP_BUBBLE_MOVED: u32 = 0x8012;
 
 const TIMER_REFRESH: usize = 10;
 const TIMER_OTA_STARTUP: usize = 11;
@@ -74,6 +82,7 @@ const MENU_CHECK_UPDATES: usize = 4010;
 const MENU_SIGN_IN_OUT: usize = 4011;
 const MENU_EXIT: usize = 4012;
 const MENU_NEW_WORKSPACE: usize = 4013;
+const MENU_TOGGLE_BUBBLES: usize = 4014;
 const MENU_WS_BASE: usize = 5000;
 const MENU_WS_RELOCK_BASE: usize = 6000;
 
@@ -98,6 +107,7 @@ struct TrayState {
     items: Vec<Item>,
     locks: Vec<WorkspaceLockStatus>,
     widget_hwnd: HWND,
+    bubble_hwnd: HWND,
     sticky_hwnds: HashMap<String, HWND>,
     sticky_restored_once: bool,
     pending_update: Option<AppUpdateCheck>,
@@ -155,6 +165,91 @@ impl TrayState {
             }
             None => (None, None, false),
         }
+    }
+
+    fn build_bubble_entries(&self) -> Vec<BubbleEntry> {
+        let mut ordered_ids: Vec<String> = Vec::new();
+        for id in &self.config.opened_note_ids {
+            if !ordered_ids.iter().any(|x| x == id) {
+                ordered_ids.push(id.clone());
+            }
+        }
+        for id in &self.config.compacted_note_ids {
+            if !ordered_ids.iter().any(|x| x == id) {
+                ordered_ids.push(id.clone());
+            }
+        }
+        for id in self.sticky_hwnds.keys() {
+            if !ordered_ids.iter().any(|x| x == id) {
+                ordered_ids.push(id.clone());
+            }
+        }
+
+        let mut entries = Vec::new();
+        for id in ordered_ids {
+            let Some(item) = self
+                .items
+                .iter()
+                .find(|i| i.id == id && !i.is_archived && i.item_type != "workspace" && i.item_type != "folder")
+            else {
+                continue;
+            };
+            let ws_id = root_workspace_for_item(&self.items, &item.id);
+            if let Some(ref wid) = ws_id {
+                if workspace_is_locked(&self.locks, wid) {
+                    continue;
+                }
+            }
+            let ws_title = ws_id
+                .as_deref()
+                .and_then(|wid| self.items.iter().find(|i| i.id == wid))
+                .map(|w| w.title.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Workspace".to_string());
+            entries.push(BubbleEntry {
+                item_id: item.id.clone(),
+                title: if item.title.trim().is_empty() {
+                    "Untitled Note".to_string()
+                } else {
+                    item.title.clone()
+                },
+                workspace_title: ws_title,
+                is_expanded: self.sticky_hwnds.contains_key(&item.id),
+                dirty: false,
+            });
+            if entries.len() >= 6 {
+                break;
+            }
+        }
+        entries
+    }
+}
+
+unsafe fn sync_bubble_dock(tray_hwnd: HWND, state: &mut TrayState) {
+    let entries = state.build_bubble_entries();
+    let (locked_now, _) = state.lock_counts();
+    let widget_visible = !state.widget_hwnd.is_null();
+
+    if state.config.bubbles_enabled {
+        if state.bubble_hwnd.is_null() {
+            state.bubble_hwnd = create_bubble_dock(
+                tray_hwnd,
+                state.config.bubble_anchor_y,
+                locked_now,
+                widget_visible,
+                entries,
+            );
+        } else {
+            update_bubble_dock(
+                state.bubble_hwnd,
+                true,
+                locked_now,
+                widget_visible,
+                entries,
+            );
+        }
+    } else if !state.bubble_hwnd.is_null() {
+        update_bubble_dock(state.bubble_hwnd, false, locked_now, widget_visible, Vec::new());
     }
 }
 
@@ -235,6 +330,7 @@ pub fn run_tray_loop() -> Result<(), String> {
             items: Vec::new(),
             locks: Vec::new(),
             widget_hwnd: std::ptr::null_mut(),
+            bubble_hwnd: std::ptr::null_mut(),
             sticky_hwnds: HashMap::new(),
             sticky_restored_once: false,
             pending_update: None,
@@ -263,6 +359,7 @@ pub fn run_tray_loop() -> Result<(), String> {
                     total,
                 );
             }
+            sync_bubble_dock(hwnd, st);
             if st.session.is_some() {
                 spawn_auth_verify_and_load(hwnd, st);
             } else {
@@ -404,14 +501,28 @@ fn ensure_logged_in(tray_hwnd: HWND, state: &mut TrayState) -> bool {
 }
 
 fn open_or_focus_sticky(tray_hwnd: HWND, state: &mut TrayState, item: &Item) {
+    open_or_focus_sticky_with_dock(tray_hwnd, state, item, false);
+}
+
+fn open_or_focus_sticky_with_dock(
+    tray_hwnd: HWND,
+    state: &mut TrayState,
+    item: &Item,
+    dock_beside_bubble: bool,
+) {
+    track_opened_note(&mut state.config, &item.id);
+    set_note_compacted(&mut state.config, &item.id, false);
+
     if let Some(&existing) = state.sticky_hwnds.get(&item.id) {
         if !existing.is_null() {
+            state.save_config();
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
                     existing,
                     windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE,
                 );
                 SetForegroundWindow(existing);
+                sync_bubble_dock(tray_hwnd, state);
             }
             return;
         }
@@ -426,25 +537,65 @@ fn open_or_focus_sticky(tray_hwnd: HWND, state: &mut TrayState, item: &Item) {
             .map(|w| w.title.clone())
     });
     let offset = (state.sticky_hwnds.len() as i32) * 28;
-    let layout = state
+    let work = get_work_area();
+    let mut layout = state
         .config
         .stickies
         .iter()
         .find(|s| s.item_id == item.id)
         .cloned()
-        .unwrap_or(StickyWindowConfig {
-            item_id: item.id.clone(),
-            x: 360 + offset,
-            y: 80 + offset,
-            width: 340,
-            height: 360,
-            always_on_top: true,
+        .unwrap_or_else(|| {
+            let w = 340;
+            let h = 360;
+            if dock_beside_bubble {
+                StickyWindowConfig {
+                    item_id: item.id.clone(),
+                    x: (work.right - w - 74).max(work.left + 12),
+                    y: state
+                        .config
+                        .bubble_anchor_y
+                        .clamp(work.top + 12, (work.bottom - h - 12).max(work.top + 12)),
+                    width: w,
+                    height: h,
+                    always_on_top: true,
+                }
+            } else {
+                StickyWindowConfig {
+                    item_id: item.id.clone(),
+                    x: (360 + offset).clamp(work.left + 12, (work.right - w - 74).max(work.left + 12)),
+                    y: (80 + offset).clamp(work.top + 12, (work.bottom - h - 12).max(work.top + 12)),
+                    width: w,
+                    height: h,
+                    always_on_top: true,
+                }
+            }
         });
+    if dock_beside_bubble {
+        layout.x = (work.right - layout.width - 74).max(work.left + 12);
+        layout.y = state
+            .config
+            .bubble_anchor_y
+            .clamp(work.top + 12, (work.bottom - layout.height - 12).max(work.top + 12));
+    }
     upsert_sticky_layout(&mut state.config, layout.clone());
     state.save_config();
 
     let hwnd = create_sticky_window(tray_hwnd, state.server_url(), item, ws_id, ws_title, &layout);
     state.sticky_hwnds.insert(item.id.clone(), hwnd);
+    unsafe { sync_bubble_dock(tray_hwnd, state) };
+}
+
+unsafe fn compact_sticky_to_bubble(tray_hwnd: HWND, state: &mut TrayState, item_id: &str) {
+    set_note_compacted(&mut state.config, item_id, true);
+    track_opened_note(&mut state.config, item_id);
+    state.config.bubbles_enabled = true;
+    state.save_config();
+    if let Some(shwnd) = state.sticky_hwnds.remove(item_id) {
+        if !shwnd.is_null() {
+            compact_and_close_sticky(shwnd);
+        }
+    }
+    sync_bubble_dock(tray_hwnd, state);
 }
 
 fn unlock_workspace_interactive(
@@ -732,12 +883,26 @@ unsafe fn refresh_widget_and_stickies(tray_hwnd: HWND, state: &mut TrayState) {
         state.sticky_restored_once = true;
         let saved = state.config.stickies.clone();
         for layout in saved {
+            if state
+                .config
+                .compacted_note_ids
+                .iter()
+                .any(|id| id == &layout.item_id)
+            {
+                continue;
+            }
             if let Some(item) = state.items.iter().find(|i| i.id == layout.item_id).cloned() {
+                if let Some(ws_id) = root_workspace_for_item(&state.items, &item.id) {
+                    if workspace_is_locked(&state.locks, &ws_id) {
+                        continue;
+                    }
+                }
                 open_or_focus_sticky(tray_hwnd, state, &item);
             }
         }
         trim_working_set();
     }
+    sync_bubble_dock(tray_hwnd, state);
 }
 
 unsafe fn show_tray_context_menu(hwnd: HWND, state: &mut TrayState) {
@@ -757,6 +922,12 @@ unsafe fn show_tray_context_menu(hwnd: HWND, state: &mut TrayState) {
         MF_STRING | if !state.widget_hwnd.is_null() { MF_CHECKED } else { MF_UNCHECKED },
         MENU_SHOW_WIDGET,
         utf16("Show Desktop Widget").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        MF_STRING | if state.config.bubbles_enabled { MF_CHECKED } else { MF_UNCHECKED },
+        MENU_TOGGLE_BUBBLES,
+        utf16("Show Right-Edge Bubbles").as_ptr(),
     );
     AppendMenuW(
         menu,
@@ -933,6 +1104,11 @@ unsafe fn handle_menu_command(hwnd: HWND, state: &mut TrayState, cmd: usize) {
         MENU_SHOW_WIDGET => {
             toggle_widget_visibility(hwnd, state);
         }
+        MENU_TOGGLE_BUBBLES => {
+            state.config.bubbles_enabled = !state.config.bubbles_enabled;
+            state.save_config();
+            sync_bubble_dock(hwnd, state);
+        }
         MENU_WIDGET_TOP => {
             toggle_widget_topmost(state);
         }
@@ -1016,6 +1192,10 @@ unsafe fn handle_menu_command(hwnd: HWND, state: &mut TrayState, cmd: usize) {
                 DestroyWindow(state.widget_hwnd);
                 state.widget_hwnd = std::ptr::null_mut();
             }
+            if !state.bubble_hwnd.is_null() {
+                DestroyWindow(state.bubble_hwnd);
+                state.bubble_hwnd = std::ptr::null_mut();
+            }
             DestroyWindow(hwnd);
         }
         _ => {}
@@ -1044,6 +1224,7 @@ unsafe fn toggle_widget_visibility(tray_hwnd: HWND, state: &mut TrayState) {
         state.save_config();
         trim_working_set();
     }
+    sync_bubble_dock(tray_hwnd, state);
 }
 
 unsafe fn toggle_widget_topmost(state: &mut TrayState) {
@@ -1066,6 +1247,16 @@ unsafe fn toggle_widget_topmost(state: &mut TrayState) {
 
 unsafe fn trigger_relock(hwnd: HWND, state: &mut TrayState, single_ws: Option<String>) {
     wipe_stickies_for_workspace(state, single_ws.as_deref());
+    for l in &mut state.locks {
+        let matches = match single_ws.as_deref() {
+            Some(target) => l.workspace_id == target,
+            None => l.is_locked,
+        };
+        if matches {
+            l.is_unlocked = false;
+        }
+    }
+    refresh_widget_and_stickies(hwnd, state);
     let Some(sess) = state.session.clone() else {
         return;
     };
@@ -1230,8 +1421,92 @@ unsafe extern "system" fn tray_wnd_proc(
                     state.widget_hwnd = std::ptr::null_mut();
                     state.config.widget.enabled = false;
                     state.save_config();
+                    sync_bubble_dock(hwnd, state);
                     trim_working_set();
                 }
+            }
+            return 0;
+        }
+        WM_APP_WIDGET_COMPACT => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                if !state.widget_hwnd.is_null() {
+                    DestroyWindow(state.widget_hwnd);
+                    state.widget_hwnd = std::ptr::null_mut();
+                    state.config.widget.enabled = false;
+                }
+                state.config.bubbles_enabled = true;
+                state.save_config();
+                sync_bubble_dock(hwnd, state);
+                trim_working_set();
+            }
+            return 0;
+        }
+        WM_APP_STICKY_COMPACT => {
+            if !ptr.is_null() && lparam != 0 {
+                let state = &mut *ptr;
+                let item_id = *Box::from_raw(lparam as *mut String);
+                compact_sticky_to_bubble(hwnd, state, &item_id);
+            }
+            return 0;
+        }
+        WM_APP_BUBBLE_CLICK_HUB => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                toggle_widget_visibility(hwnd, state);
+            }
+            return 0;
+        }
+        WM_APP_BUBBLE_CLICK_NOTE => {
+            if !ptr.is_null() && lparam != 0 {
+                let state = &mut *ptr;
+                let item_id = *Box::from_raw(lparam as *mut String);
+                if state.sticky_hwnds.contains_key(&item_id) {
+                    compact_sticky_to_bubble(hwnd, state, &item_id);
+                } else if ensure_logged_in(hwnd, state) {
+                    if let Some(ws_id) = root_workspace_for_item(&state.items, &item_id) {
+                        if workspace_is_locked(&state.locks, &ws_id)
+                            && !unlock_workspace_interactive(hwnd, state, &ws_id)
+                        {
+                            return 0;
+                        }
+                    }
+                    if let Some(item) = state.items.iter().find(|i| i.id == item_id).cloned() {
+                        open_or_focus_sticky_with_dock(hwnd, state, &item, true);
+                    }
+                }
+            }
+            return 0;
+        }
+        WM_APP_BUBBLE_CLOSE_NOTE => {
+            if !ptr.is_null() && lparam != 0 {
+                let state = &mut *ptr;
+                let item_id = *Box::from_raw(lparam as *mut String);
+                if let Some(shwnd) = state.sticky_hwnds.remove(&item_id) {
+                    if !shwnd.is_null() {
+                        DestroyWindow(shwnd);
+                    }
+                }
+                remove_sticky_layout(&mut state.config, &item_id);
+                set_note_compacted(&mut state.config, &item_id, false);
+                state.config.opened_note_ids.retain(|id| id != &item_id);
+                state.save_config();
+                sync_bubble_dock(hwnd, state);
+                trim_working_set();
+            }
+            return 0;
+        }
+        WM_APP_BUBBLE_CONTEXT => {
+            if !ptr.is_null() {
+                show_tray_context_menu(hwnd, &mut *ptr);
+            }
+            return 0;
+        }
+        WM_APP_BUBBLE_MOVED => {
+            if !ptr.is_null() {
+                let state = &mut *ptr;
+                state.config.bubble_anchor_y = lparam as i32;
+                state.save_config();
             }
             return 0;
         }
@@ -1279,10 +1554,14 @@ unsafe extern "system" fn tray_wnd_proc(
                 let item_id = *Box::from_raw(lparam as *mut String);
                 state.sticky_hwnds.remove(&item_id);
                 let wiped = wparam == 1;
-                if !wiped {
+                let compacted = wparam == 2;
+                if !wiped && !compacted {
                     remove_sticky_layout(&mut state.config, &item_id);
+                    set_note_compacted(&mut state.config, &item_id, false);
+                    state.config.opened_note_ids.retain(|id| id != &item_id);
                     state.save_config();
                 }
+                sync_bubble_dock(hwnd, state);
                 trim_working_set();
             }
             return 0;
@@ -1337,6 +1616,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         if let Some(shwnd) = state.sticky_hwnds.remove(&id) {
                             wipe_and_close_sticky(shwnd);
                         }
+                        sync_bubble_dock(hwnd, state);
                         show_tray_balloon(
                             hwnd,
                             "Workspace Locked",

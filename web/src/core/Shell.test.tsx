@@ -969,4 +969,139 @@ describe('Shell & AuthGate responsive UI', () => {
     await waitFor(() => expect(createdPayloads.length).toBe(2));
     expect(createdPayloads[1]?.parent_id).toBe('ws-a');
   });
+
+  it('syncs unlocked opened notes to NoteCraftAndroid.syncBubbleContext and handles window.notecraftOpenItem', async () => {
+    const syncSpy = vi.fn();
+    (window as Window).NoteCraftAndroid = {
+      openAppSettings: vi.fn(),
+      lockApp: vi.fn(),
+      syncBubbleContext: syncSpy,
+    };
+
+    const serverItems = [
+      {
+        id: 'ws-open',
+        type: 'workspace',
+        title: 'Work',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 1,
+        updated_at: 1,
+      },
+      {
+        id: 'ws-locked',
+        type: 'workspace',
+        title: 'Vault',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 1,
+        is_archived: false,
+        created_at: 1,
+        updated_at: 1,
+      },
+      {
+        id: 'note-1',
+        type: 'note',
+        title: 'Sprint Notes',
+        parent_id: 'ws-open',
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: { type: 'doc', content: [] },
+        search_text: '',
+        sort_order: 2,
+        is_archived: false,
+        created_at: 2,
+        updated_at: 2,
+      },
+      {
+        id: 'note-secret',
+        type: 'note',
+        title: 'Vault Pin',
+        parent_id: 'ws-locked',
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: { type: 'doc', content: [] },
+        search_text: '',
+        sort_order: 3,
+        is_archived: false,
+        created_at: 3,
+        updated_at: 3,
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items') {
+        return new Response(JSON.stringify(serverItems), { status: 200 });
+      }
+      if (url === '/api/v1/workspaces/locks') {
+        return new Response(
+          JSON.stringify([
+            {
+              workspace_id: 'ws-locked',
+              title: 'Vault',
+              is_locked: true,
+              is_unlocked: false,
+              is_owner: true,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await waitFor(() => expect(screen.getAllByText('Sprint Notes').length).toBeGreaterThan(0));
+
+    window.notecraftOpenItem?.('note-secret');
+    window.notecraftOpenItem?.('note-1');
+
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalled();
+      const lastArg = syncSpy.mock.calls.at(-1)?.[0] as string;
+      const parsed = JSON.parse(lastArg) as {
+        activeNoteId: string | null;
+        openedIds: string[];
+      };
+      expect(parsed.activeNoteId).toBe('note-1');
+      expect(parsed.openedIds).toContain('note-1');
+      expect(parsed.openedIds).not.toContain('note-secret');
+    });
+
+    delete (window as Window).NoteCraftAndroid;
+  });
 });

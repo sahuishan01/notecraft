@@ -37,6 +37,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.notecraft.app.bubbles.BubbleContextStore
+import com.notecraft.app.bubbles.BubbleOverlayService
 import com.notecraft.app.security.LockMode
 import com.notecraft.app.security.LockPolicy
 import com.notecraft.app.security.LockSessionState
@@ -57,6 +59,7 @@ class MainActivity : FragmentActivity() {
     private var authError by mutableStateOf<String?>(null)
     private var tamperWarning by mutableStateOf<String?>(null)
     private var pendingShortcutRequest by mutableStateOf<ShortcutLaunchRequest?>(null)
+    private var pendingOpenItemId by mutableStateOf<String?>(null)
     private var shortcutNonceCounter = 0L
     private var settingsReturnNonce by mutableIntStateOf(0)
 
@@ -79,6 +82,7 @@ class MainActivity : FragmentActivity() {
             if (lockNow) {
                 unlocked = false
                 sameProcessUnlocked = false
+                BubbleContextStore.clearSensitiveMemory()
             }
             vault.saveLockSession(
                 existing.copy(
@@ -86,6 +90,9 @@ class MainActivity : FragmentActivity() {
                     screenLockedDuringBackground = true,
                 ),
             )
+            if (currentCfg.floatingBubblesEnabled) {
+                BubbleOverlayService.syncRunningService(this@MainActivity, true)
+            }
         }
     }
 
@@ -111,6 +118,7 @@ class MainActivity : FragmentActivity() {
 
         evaluateLockStateOnForeground()
         WidgetUpdater.refreshAllWidgets(this)
+        BubbleOverlayService.syncRunningService(this, config?.floatingBubblesEnabled == true)
 
         setContent {
             MaterialTheme(
@@ -184,11 +192,17 @@ class MainActivity : FragmentActivity() {
                                 LockedWebView(
                                     config = activeConfig,
                                     pendingShortcut = pendingShortcutRequest,
+                                    pendingOpenItemId = pendingOpenItemId,
                                     allowBackHandler = !editingSettings,
                                     updateCheckNonce = settingsReturnNonce,
                                     onActionConsumed = { consumed ->
                                         if (pendingShortcutRequest?.nonce == consumed.nonce) {
                                             pendingShortcutRequest = null
+                                        }
+                                    },
+                                    onOpenItemConsumed = { consumedId ->
+                                        if (pendingOpenItemId == consumedId) {
+                                            pendingOpenItemId = null
                                         }
                                     },
                                     onOpenSettings = { editingSettings = true },
@@ -205,6 +219,7 @@ class MainActivity : FragmentActivity() {
                                         vault.saveConfig(next)
                                         config = next
                                         SecurityGuard.applyScreenProtection(this@MainActivity, next.flagSecure)
+                                        BubbleOverlayService.syncRunningService(this@MainActivity, next.floatingBubblesEnabled)
                                         editingSettings = false
                                         settingsReturnNonce++
                                         markUnlockedSession(next)
@@ -233,6 +248,7 @@ class MainActivity : FragmentActivity() {
         if (hasSeenStart) {
             evaluateLockStateOnForeground()
         WidgetUpdater.refreshAllWidgets(this)
+        BubbleOverlayService.syncRunningService(this, config?.floatingBubblesEnabled == true)
         }
         hasSeenStart = true
     }
@@ -268,6 +284,7 @@ class MainActivity : FragmentActivity() {
             if (activeConfig.lockMode == LockMode.IMMEDIATE && activeConfig.requireBiometric) {
                 unlocked = false
                 sameProcessUnlocked = false
+                BubbleContextStore.clearSensitiveMemory()
             }
             vault.saveLockSession(
                 LockSessionState(
@@ -277,6 +294,9 @@ class MainActivity : FragmentActivity() {
                     screenLockedDuringBackground = existing.screenLockedDuringBackground || screenLockedSinceStop || lockedNow,
                 ),
             )
+            if (activeConfig.floatingBubblesEnabled) {
+                BubbleOverlayService.syncRunningService(this, true)
+            }
             promptDismissedByUser = false
         }
     }
@@ -298,6 +318,11 @@ class MainActivity : FragmentActivity() {
                 action = action,
                 nonce = shortcutNonceCounter,
             )
+        }
+        val itemId = ShortcutActions.parseItemIdFromIntent(intent)
+        if (itemId != null) {
+            pendingOpenItemId = itemId
+            BubbleContextStore.recordOpenedNote(itemId)
         }
     }
 
@@ -352,12 +377,16 @@ class MainActivity : FragmentActivity() {
         if (!activeConfig.requireBiometric) {
             editingSettings = false
         }
+        if (activeConfig.floatingBubblesEnabled) {
+            BubbleOverlayService.syncRunningService(this, true)
+        }
     }
 
     private fun lockNowAndPrompt() {
         unlocked = false
         sameProcessUnlocked = false
         promptDismissedByUser = false
+        BubbleContextStore.clearSensitiveMemory()
         vault.saveLockSession(
             LockSessionState(
                 unlocked = false,
@@ -366,6 +395,9 @@ class MainActivity : FragmentActivity() {
                 screenLockedDuringBackground = false,
             ),
         )
+        if (config?.floatingBubblesEnabled == true) {
+            BubbleOverlayService.syncRunningService(this, true)
+        }
         triggerBiometric()
     }
 

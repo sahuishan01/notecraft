@@ -12,6 +12,7 @@ data class ShortcutLaunchRequest(
 
 object ShortcutActions {
     const val EXTRA_SHORTCUT_ACTION = "com.notecraft.app.EXTRA_SHORTCUT_ACTION"
+    const val EXTRA_OPEN_ITEM_ID = "com.notecraft.app.EXTRA_OPEN_ITEM_ID"
     const val ACTION_OPEN = "open"
     const val ACTION_NEW_NOTE = "new-note"
     const val ACTION_DAILY_NOTE = "daily-note"
@@ -50,6 +51,29 @@ object ShortcutActions {
             return sanitizeAction(rawAction.removePrefix(ACTION_PREFIX))
         }
         return null
+    }
+
+    fun parseItemIdFromIntent(intent: Intent?): String? {
+        if (intent == null) return null
+        val fromExtra = intent.getStringExtra(EXTRA_OPEN_ITEM_ID)?.trim()?.takeIf { it.isNotEmpty() }
+        if (fromExtra != null) return fromExtra
+        val fromData = intent.data?.getQueryParameter("item")?.trim()?.takeIf { it.isNotEmpty() }
+        return fromData
+    }
+
+    fun buildOpenItemIntent(context: Context, itemId: String): Intent {
+        return Intent(context, MainActivity::class.java).apply {
+            action = "${ACTION_PREFIX}open-item"
+            data = Uri.Builder()
+                .scheme("notecraft")
+                .authority("item")
+                .appendQueryParameter("item", itemId)
+                .build()
+            putExtra(EXTRA_OPEN_ITEM_ID, itemId)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
     }
 
     fun requestCodeFor(action: String, slotSalt: Int = 0): Int {

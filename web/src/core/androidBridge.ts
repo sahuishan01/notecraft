@@ -3,11 +3,13 @@ export interface NoteCraftAndroidBridge {
   lockApp: () => void;
   reloadPage?: () => void;
   canLock?: () => boolean;
+  syncBubbleContext?: (payloadJson: string) => void;
 }
 
 declare global {
   interface Window {
     NoteCraftAndroid?: NoteCraftAndroidBridge;
+    notecraftOpenItem?: (itemId: string) => void;
   }
 }
 

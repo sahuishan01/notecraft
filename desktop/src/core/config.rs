@@ -55,6 +55,14 @@ pub struct DesktopConfig {
     pub check_updates_on_start: bool,
     #[serde(default)]
     pub last_workspace_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub bubbles_enabled: bool,
+    #[serde(default = "default_bubble_y")]
+    pub bubble_anchor_y: i32,
+    #[serde(default)]
+    pub compacted_note_ids: Vec<String>,
+    #[serde(default)]
+    pub opened_note_ids: Vec<String>,
     #[serde(default)]
     pub widget: WidgetConfig,
     #[serde(default)]
@@ -68,6 +76,10 @@ impl Default for DesktopConfig {
             autostart_on_boot: true,
             check_updates_on_start: true,
             last_workspace_id: None,
+            bubbles_enabled: true,
+            bubble_anchor_y: default_bubble_y(),
+            compacted_note_ids: Vec::new(),
+            opened_note_ids: Vec::new(),
             widget: WidgetConfig::default(),
             stickies: Vec::new(),
         }
@@ -91,11 +103,15 @@ fn default_widget_y() -> i32 {
 }
 
 fn default_widget_w() -> i32 {
-    284
+    296
 }
 
 fn default_widget_h() -> i32 {
-    286
+    318
+}
+
+fn default_bubble_y() -> i32 {
+    160
 }
 
 pub fn default_widget_actions() -> Vec<String> {
@@ -195,6 +211,24 @@ pub fn remove_sticky_layout(cfg: &mut DesktopConfig, item_id: &str) {
     cfg.stickies.retain(|s| s.item_id != item_id);
 }
 
+pub fn set_note_compacted(cfg: &mut DesktopConfig, item_id: &str, compacted: bool) {
+    if compacted {
+        if !cfg.compacted_note_ids.iter().any(|id| id == item_id) {
+            cfg.compacted_note_ids.push(item_id.to_string());
+        }
+    } else {
+        cfg.compacted_note_ids.retain(|id| id != item_id);
+    }
+}
+
+pub fn track_opened_note(cfg: &mut DesktopConfig, item_id: &str) {
+    cfg.opened_note_ids.retain(|id| id != item_id);
+    cfg.opened_note_ids.insert(0, item_id.to_string());
+    if cfg.opened_note_ids.len() > 8 {
+        cfg.opened_note_ids.truncate(8);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +278,21 @@ mod tests {
         let mut updated = loaded;
         remove_sticky_layout(&mut updated, "note-1");
         assert!(updated.stickies.is_empty());
+
+        set_note_compacted(&mut updated, "note-1", true);
+        set_note_compacted(&mut updated, "note-1", true);
+        assert_eq!(updated.compacted_note_ids, vec!["note-1".to_string()]);
+        set_note_compacted(&mut updated, "note-1", false);
+        assert!(updated.compacted_note_ids.is_empty());
+
+        for idx in 1..=10 {
+            track_opened_note(&mut updated, &format!("n{idx}"));
+        }
+        assert_eq!(updated.opened_note_ids.len(), 8);
+        assert_eq!(updated.opened_note_ids[0], "n10");
+        track_opened_note(&mut updated, "n5");
+        assert_eq!(updated.opened_note_ids[0], "n5");
+        assert_eq!(updated.opened_note_ids.len(), 8);
 
         let _ = fs::remove_dir_all(dir);
     }

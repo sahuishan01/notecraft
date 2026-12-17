@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -29,10 +30,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,12 +54,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,15 +70,19 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -84,11 +101,21 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.notecraft.app.BuildConfig
 import com.notecraft.app.R
+import com.notecraft.app.bubbles.BubbleApiClient
+import com.notecraft.app.bubbles.BubbleAuthStatus
+import com.notecraft.app.bubbles.BubbleContextStore
+import com.notecraft.app.bubbles.BubbleDocCodec
+import com.notecraft.app.bubbles.BubbleNoteItem
+import com.notecraft.app.bubbles.BubbleOverlayService
+import com.notecraft.app.bubbles.BubbleSnapshot
 import java.util.Locale
+import kotlin.math.roundToInt
 import com.notecraft.app.security.PinVerifyOutcome
 import com.notecraft.app.security.TlsPinVerifier
 import com.notecraft.app.security.VaultConfig
@@ -107,9 +134,11 @@ import kotlin.math.abs
 fun LockedWebView(
     config: VaultConfig,
     pendingShortcut: ShortcutLaunchRequest? = null,
+    pendingOpenItemId: String? = null,
     allowBackHandler: Boolean = true,
     updateCheckNonce: Int = 0,
     onActionConsumed: (ShortcutLaunchRequest) -> Unit = {},
+    onOpenItemConsumed: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
 ) {
@@ -251,6 +280,21 @@ fun LockedWebView(
         }
     }
 
+    LaunchedEffect(pendingOpenItemId, checkOutcome, initialPageLoaded, webViewRef) {
+        val targetId = pendingOpenItemId ?: return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (checkOutcome !is PinVerifyOutcome.Verified) return@LaunchedEffect
+        if (initialPageLoaded) {
+            val quoted = JSONObject.quote(targetId)
+            val script = "(function(){if(typeof window.notecraftOpenItem==='function'){window.notecraftOpenItem($quoted);}else{window.dispatchEvent(new CustomEvent('notecraft:open-item',{detail:{itemId:$quoted}}));}})();"
+            wv.evaluateJavascript(script, null)
+            onOpenItemConsumed(targetId)
+        } else {
+            wv.loadUrl("${config.serverUrl}/?item=${Uri.encode(targetId)}")
+            onOpenItemConsumed(targetId)
+        }
+    }
+
     BackHandler(enabled = allowBackHandler && webViewRef?.canGoBack() == true) {
         webViewRef?.goBack()
     }
@@ -384,72 +428,102 @@ fun LockedWebView(
                 }
 
                 is PinVerifyOutcome.PinMismatch -> {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(swipeToSettingsModifier)
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "Certificate Pin Mismatch",
-                            color = Color(0xFFDC8A82),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = "The server TLS certificate does not match the pinned SPKI fingerprint (${config.spkiPin}). ${outcome.reason}",
-                            color = Color(0xFFA3ABA4),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Button(
-                            onClick = onOpenSettings,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF84AC97),
-                                contentColor = Color(0xFF16201B),
-                            ),
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 420.dp)
+                                .fillMaxWidth()
+                                .background(Color(0xFF242926), RoundedCornerShape(16.dp))
+                                .border(1.dp, Color(0xFF38403C), RoundedCornerShape(16.dp))
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text("Review Server & Re-Pin")
-                        }
-                        OutlinedButton(onClick = {
-                            CookieManager.getInstance().removeAllCookies(null)
-                            webViewRef?.clearCache(true)
-                        }) {
-                            Text("Clear Session Cookies", color = Color(0xFFE8E6DF))
+                            Text(
+                                text = "Certificate Pin Mismatch",
+                                color = Color(0xFFDC8A82),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "The server TLS certificate does not match the pinned SPKI fingerprint (${config.spkiPin}). ${outcome.reason}",
+                                color = Color(0xFFA3ABA4),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Button(
+                                onClick = onOpenSettings,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF84AC97),
+                                    contentColor = Color(0xFF16201B),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Review Server & Re-Pin")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    CookieManager.getInstance().removeAllCookies(null)
+                                    webViewRef?.clearCache(true)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Clear Session Cookies", color = Color(0xFFE8E6DF))
+                            }
                         }
                     }
                 }
 
                 is PinVerifyOutcome.ConnectionError -> {
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(swipeToSettingsModifier)
-                            .padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "Server Unreachable",
-                            color = Color(0xFFDC8A82),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = outcome.reason,
-                            color = Color(0xFFA3ABA4),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Button(
-                            onClick = { retryNonce += 1 },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF84AC97),
-                                contentColor = Color(0xFF16201B),
-                            ),
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 420.dp)
+                                .fillMaxWidth()
+                                .background(Color(0xFF242926), RoundedCornerShape(16.dp))
+                                .border(1.dp, Color(0xFF38403C), RoundedCornerShape(16.dp))
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text("Retry Connection")
-                        }
-                        OutlinedButton(onClick = onOpenSettings) {
-                            Text("Server Settings", color = Color(0xFFE8E6DF))
+                            Text(
+                                text = "Server Unreachable",
+                                color = Color(0xFFDC8A82),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = outcome.reason,
+                                color = Color(0xFFA3ABA4),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            Button(
+                                onClick = { retryNonce += 1 },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF84AC97),
+                                    contentColor = Color(0xFF16201B),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Retry Connection")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Server Settings", color = Color(0xFFE8E6DF))
+                            }
                         }
                     }
                 }
@@ -495,6 +569,12 @@ fun LockedWebView(
                                             initialPageLoaded = false
                                             pageProgress = 10
                                             loadUrl(config.serverUrl)
+                                        },
+                                        onSyncBubbleContext = { rawJson ->
+                                            BubbleContextStore.updateFromWebJson(rawJson)
+                                            if (config.floatingBubblesEnabled) {
+                                                BubbleOverlayService.syncRunningService(context, true)
+                                            }
                                         },
                                     ),
                                     "NoteCraftAndroid",
@@ -741,6 +821,31 @@ fun LockedWebView(
                     }
                 }
             }
+
+            if (config.inAppBubbleBarEnabled && checkOutcome is PinVerifyOutcome.Verified && initialPageLoaded) {
+                InAppQuickBubbleOverlay(
+                    config = config,
+                    onJumpToItem = { itemId ->
+                        val quoted = JSONObject.quote(itemId)
+                        webViewRef?.evaluateJavascript(
+                            "(function(){if(typeof window.notecraftOpenItem==='function'){window.notecraftOpenItem($quoted);}})();",
+                            null,
+                        )
+                    },
+                    onOpenOverApps = { activeItemId ->
+                        if (Settings.canDrawOverlays(context)) {
+                            BubbleOverlayService.expandOverApps(context, activeItemId)
+                        } else {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}"),
+                            )
+                            runCatching { context.startActivity(intent) }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         }
 
@@ -919,6 +1024,7 @@ private class NoteCraftAndroidBridge(
     private val onOpenSettings: () -> Unit,
     private val onLockApp: () -> Unit,
     private val onReloadPage: () -> Unit,
+    private val onSyncBubbleContext: (String) -> Unit,
 ) {
     private inline fun runOnTrustedUiThread(crossinline action: () -> Unit) {
         webView.post {
@@ -940,6 +1046,365 @@ private class NoteCraftAndroidBridge(
 
     @JavascriptInterface
     fun canLock(): Boolean = canLockProvider()
+
+    @JavascriptInterface
+    fun syncBubbleContext(rawJson: String) = runOnTrustedUiThread {
+        onSyncBubbleContext(rawJson)
+    }
+}
+
+@Composable
+private fun InAppQuickBubbleOverlay(
+    config: VaultConfig,
+    onJumpToItem: (String) -> Unit,
+    onOpenOverApps: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val bridgeCtx by BubbleContextStore.context.collectAsState()
+    var expanded by remember { mutableStateOf(false) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    var snap by remember { mutableStateOf<BubbleSnapshot?>(null) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var editorText by remember { mutableStateOf("") }
+    var isDirty by remember { mutableStateOf(false) }
+    var statusLabel by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun reloadFromServer() {
+        val cookieHeader = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
+        if (cookieHeader.isBlank()) return
+        scope.launch {
+            busy = true
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    BubbleApiClient.fetchSnapshot(
+                        config = config,
+                        cookieHeader = cookieHeader,
+                        preferredWsId = bridgeCtx.workspaceId,
+                        openedIds = bridgeCtx.openedNoteIds,
+                        activeNoteId = selectedId ?: bridgeCtx.activeNoteId,
+                    )
+                }
+                if (res.status == BubbleAuthStatus.OK) {
+                    snap = res.snapshot
+                    BubbleContextStore.updateSnapshot(res.snapshot)
+                    val target = res.snapshot?.notes?.firstOrNull { it.id == selectedId }
+                        ?: res.snapshot?.notes?.firstOrNull()
+                    if (target != null && !isDirty) {
+                        selectedId = target.id
+                        editorText = target.plainText
+                    }
+                    statusLabel = null
+                } else {
+                    statusLabel = "Sign in to sync bubbles"
+                }
+            } catch (e: Exception) {
+                statusLabel = e.message ?: "Bubble sync failed"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    LaunchedEffect(expanded, bridgeCtx.openedNoteIds, bridgeCtx.workspaceId) {
+        if (expanded) {
+            reloadFromServer()
+        }
+    }
+
+    Box(modifier = modifier) {
+        if (!expanded) {
+            val activeNote = snap?.notes?.firstOrNull { it.id == (selectedId ?: bridgeCtx.activeNoteId) }
+            val mono = activeNote?.let { BubbleDocCodec.monogram(it.title) } ?: "N"
+            val count = bridgeCtx.openedNoteIds.size.coerceAtLeast(snap?.notes?.size ?: 0)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .offset { IntOffset(0, offsetY.roundToInt()) }
+                    .padding(end = 6.dp)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { _, dragAmount ->
+                            offsetY = (offsetY + dragAmount).coerceIn(-360f, 360f)
+                        }
+                    }
+                    .clickable { expanded = true },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .shadow(8.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(Color(0xFF242926))
+                        .border(1.5.dp, Color(0xFF84AC97), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = mono,
+                        color = Color(0xFF84AC97),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (count > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(17.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF84AC97))
+                            .border(1.dp, Color(0xFF1D211F), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (count > 9) "9+" else count.toString(),
+                            color = Color(0xFF16201B),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + scaleIn(initialScale = 0.92f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(horizontal = 12.dp, vertical = 16.dp),
+        ) {
+            val activeNote: BubbleNoteItem? = snap?.notes?.firstOrNull { it.id == selectedId }
+                ?: snap?.notes?.firstOrNull()
+            val activeWsId = bridgeCtx.workspaceId ?: snap?.activeWorkspaceId
+            val activeWsTitle = snap?.workspaces?.firstOrNull { it.id == activeWsId }?.title
+                ?: bridgeCtx.workspaceTitle
+                ?: "Workspace"
+
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 340.dp)
+                    .fillMaxWidth()
+                    .shadow(14.dp, RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF1D211F))
+                    .border(1.dp, Color(0xFF84AC97), RoundedCornerShape(16.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Sticky & Note Bubbles",
+                            color = Color(0xFFE8E6DF),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = activeWsTitle,
+                            color = Color(0xFF84AC97),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            enabled = !busy && activeWsId != null,
+                            onClick = {
+                                val wsId = activeWsId ?: return@TextButton
+                                val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
+                                scope.launch {
+                                    busy = true
+                                    try {
+                                        val created = withContext(Dispatchers.IO) {
+                                            BubbleApiClient.createStickyInWorkspace(
+                                                config,
+                                                cookie,
+                                                wsId,
+                                                "Quick Sticky",
+                                                "",
+                                            )
+                                        }
+                                        selectedId = created.id
+                                        isDirty = false
+                                        editorText = ""
+                                        BubbleContextStore.recordOpenedNote(created.id)
+                                        reloadFromServer()
+                                    } catch (e: Exception) {
+                                        statusLabel = e.message ?: "Create failed"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                        ) {
+                            Text("+ Sticky", color = Color(0xFF84AC97), fontSize = 12.sp)
+                        }
+                        TextButton(onClick = { expanded = false }) {
+                            Text("●", color = Color(0xFFA3ABA4), fontSize = 14.sp)
+                        }
+                    }
+                }
+
+                val noteList = snap?.notes.orEmpty()
+                if (noteList.isEmpty()) {
+                    Text(
+                        text = statusLabel ?: if (busy) "Loading notes..." else "Open a note or tap + Sticky",
+                        color = Color(0xFFA3ABA4),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        noteList.forEach { item ->
+                            val isSel = item.id == activeNote?.id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (isSel) Color(0xFF84AC97) else Color(0xFF2D3330))
+                                    .border(
+                                        1.dp,
+                                        if (isSel) Color(0xFF84AC97) else Color(0xFF38403C),
+                                        RoundedCornerShape(14.dp),
+                                    )
+                                    .clickable {
+                                        selectedId = item.id
+                                        isDirty = false
+                                        editorText = item.plainText
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                val prefix = if (item.isSticky) "● " else ""
+                                Text(
+                                    text = "$prefix${item.title.take(18)}",
+                                    color = if (isSel) Color(0xFF16201B) else Color(0xFFE8E6DF),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (activeNote != null) {
+                    Text(
+                        text = "${activeNote.title} · ${activeNote.workspaceTitle}",
+                        color = Color(0xFFE8E6DF),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    OutlinedTextField(
+                        value = editorText,
+                        onValueChange = {
+                            editorText = it
+                            isDirty = true
+                        },
+                        enabled = !activeNote.richReadOnly && !busy,
+                        minLines = 3,
+                        maxLines = 6,
+                        placeholder = {
+                            Text(
+                                if (activeNote.richReadOnly) {
+                                    "Rich blocks inside — tap Open Note"
+                                } else {
+                                    "Quick sticky text..."
+                                },
+                                color = Color(0xFFA3ABA4),
+                                fontSize = 12.sp,
+                            )
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color(0xFFE8E6DF),
+                            unfocusedTextColor = Color(0xFFE8E6DF),
+                            focusedContainerColor = Color(0xFF191D1B),
+                            unfocusedContainerColor = Color(0xFF191D1B),
+                            focusedBorderColor = Color(0xFF84AC97),
+                            unfocusedBorderColor = Color(0xFF38403C),
+                            cursorColor = Color(0xFF84AC97),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (statusLabel != null) {
+                    Text(
+                        text = statusLabel!!,
+                        color = Color(0xFF84AC97),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (activeNote != null && !activeNote.richReadOnly) {
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
+                                scope.launch {
+                                    busy = true
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            BubbleApiClient.savePlainNote(config, cookie, activeNote, editorText)
+                                        }
+                                        isDirty = false
+                                        statusLabel = "Saved"
+                                        reloadFromServer()
+                                    } catch (e: Exception) {
+                                        statusLabel = e.message ?: "Save failed"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF84AC97),
+                                contentColor = Color(0xFF16201B),
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Save", fontSize = 12.sp)
+                        }
+                    }
+                    if (activeNote != null) {
+                        OutlinedButton(
+                            onClick = {
+                                expanded = false
+                                onJumpToItem(activeNote.id)
+                            },
+                        ) {
+                            Text("Open", color = Color(0xFFE8E6DF), fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenOverApps(activeNote?.id) },
+                    ) {
+                        Text(
+                            if (Settings.canDrawOverlays(context)) "Float" else "Overlay",
+                            color = Color(0xFF84AC97),
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun formatMb(bytes: Long): String =

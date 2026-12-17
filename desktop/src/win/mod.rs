@@ -1,7 +1,9 @@
 pub mod autostart;
+pub mod bubble_win;
 pub mod dialogs;
 pub mod http;
 pub mod sticky_win;
+pub mod theme;
 pub mod tray;
 pub mod updater;
 pub mod vault;
@@ -32,14 +34,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const COLOR_BG: u32 = rgb(0x1D, 0x21, 0x1F);
-pub const COLOR_SURFACE: u32 = rgb(0x26, 0x2B, 0x28);
-pub const COLOR_EDIT_BG: u32 = rgb(0x18, 0x1B, 0x19);
-pub const COLOR_BORDER: u32 = rgb(0x36, 0x3F, 0x3A);
-pub const COLOR_ACCENT: u32 = rgb(0x4F, 0x74, 0x62);
+pub const COLOR_SURFACE: u32 = rgb(0x24, 0x29, 0x26);
+pub const COLOR_SURFACE_2: u32 = rgb(0x2D, 0x33, 0x30);
+pub const COLOR_SURFACE_HOVER: u32 = rgb(0x37, 0x3F, 0x3B);
+pub const COLOR_EDIT_BG: u32 = rgb(0x2D, 0x33, 0x30);
+pub const COLOR_STICKY_EDITOR_BG: u32 = rgb(0x19, 0x1D, 0x1B);
+pub const COLOR_BORDER: u32 = rgb(0x38, 0x40, 0x3C);
+pub const COLOR_BORDER_STRONG: u32 = rgb(0x49, 0x53, 0x4E);
+pub const COLOR_ACCENT: u32 = rgb(0x84, 0xAC, 0x97);
+pub const COLOR_ACCENT_HOVER: u32 = rgb(0x97, 0xBC, 0xA8);
 pub const COLOR_ACCENT_SOFT: u32 = rgb(0x84, 0xAC, 0x97);
-pub const COLOR_TEXT: u32 = rgb(0xF4, 0xF1, 0xEA);
-pub const COLOR_MUTED: u32 = rgb(0xA6, 0xB0, 0xAB);
-pub const COLOR_WARN: u32 = rgb(0xD9, 0x9B, 0x4E);
+pub const COLOR_ACCENT_CONTRAST: u32 = rgb(0x16, 0x20, 0x1B);
+pub const COLOR_TEXT: u32 = rgb(0xE8, 0xE6, 0xDF);
+pub const COLOR_MUTED: u32 = rgb(0xA3, 0xAB, 0xA4);
+pub const COLOR_DANGER: u32 = rgb(0xDC, 0x8A, 0x82);
+pub const COLOR_DANGER_BG: u32 = rgb(0x35, 0x23, 0x22);
+pub const COLOR_WARN: u32 = rgb(0xD4, 0xA3, 0x59);
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)

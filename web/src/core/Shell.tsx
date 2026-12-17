@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
 import type { Item, UpdateItemInput } from '../sdk';
 import { api, formatBytes, type AuthUser, type WorkspaceLockStatus } from './api';
+import { getAndroidBridge } from './androidBridge';
 import { AuthGate } from './AuthGate';
 import { CommandPalette } from './CommandPalette';
 import { FolderView } from './FolderView';
@@ -94,6 +95,7 @@ function AuthenticatedShell() {
   const [dragOverId, setDragOverId] = useState<string | 'root' | null>(null);
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
   const [loading, setLoading] = useState(true);
+  const [openedNoteIds, setOpenedNoteIds] = useState<string[]>([]);
   const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
   const leftDrawerRef = useRef<HTMLElement | null>(null);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
@@ -384,9 +386,25 @@ function AuthenticatedShell() {
     const onUnauthorized = () => {
       setUser(null);
       setWorkspaceLocks({});
+      setOpenedNoteIds([]);
       setNeedsSetup(false);
     };
+    const onNativeOpenItem = (event: Event) => {
+      const itemId = (event as CustomEvent<{ itemId?: string }>).detail?.itemId?.trim();
+      if (itemId) {
+        setActiveId(itemId);
+        setLeftDrawerOpen(false);
+      }
+    };
+    (window as Window).notecraftOpenItem = (itemId: string) => {
+      const clean = itemId?.trim();
+      if (clean) {
+        setActiveId(clean);
+        setLeftDrawerOpen(false);
+      }
+    };
     window.addEventListener('notecraft:unauthorized', onUnauthorized);
+    window.addEventListener('notecraft:open-item', onNativeOpenItem);
 
     (async () => {
       try {
@@ -411,6 +429,8 @@ function AuthenticatedShell() {
       unsubOpen();
       unsubPalette();
       window.removeEventListener('notecraft:unauthorized', onUnauthorized);
+      window.removeEventListener('notecraft:open-item', onNativeOpenItem);
+      delete (window as Window).notecraftOpenItem;
     };
   }, [host, loadWorkspace, notify, refreshUserQuota]);
 
@@ -505,6 +525,44 @@ function AuthenticatedShell() {
     const id = resolveTargetWorkspaceId();
     return id ? (workspaces.find((w) => w.id === id) ?? null) : null;
   })();
+
+  const isUnlockedItem = useCallback(
+    (item: Item | undefined | null): boolean => {
+      if (!item || item.is_archived || isContainerType(item.type) || item.type === 'record') {
+        return false;
+      }
+      const wsId = getWorkspaceIdForItem(itemsById, item);
+      if (wsId) {
+        const lock = workspaceLocks[wsId];
+        if (lock?.is_locked && !lock.is_unlocked) return false;
+      }
+      return true;
+    },
+    [itemsById, workspaceLocks],
+  );
+
+  useEffect(() => {
+    if (!activeItem || !isUnlockedItem(activeItem)) return;
+    setOpenedNoteIds((prev) => {
+      if (prev[0] === activeItem.id) return prev;
+      return [activeItem.id, ...prev.filter((id) => id !== activeItem.id)].slice(0, 10);
+    });
+  }, [activeItem, isUnlockedItem]);
+
+  useEffect(() => {
+    const bridge = getAndroidBridge();
+    if (!bridge?.syncBubbleContext) return;
+    const validOpened = openedNoteIds.filter((id) => isUnlockedItem(itemsById.get(id)));
+    const activeUnlockedId = activeItem && isUnlockedItem(activeItem) ? activeItem.id : null;
+    bridge.syncBubbleContext(
+      JSON.stringify({
+        workspaceId: targetWorkspaceObj?.id ?? null,
+        workspaceTitle: targetWorkspaceObj?.title ?? null,
+        activeNoteId: activeUnlockedId,
+        openedIds: validOpened,
+      }),
+    );
+  }, [openedNoteIds, activeItem, targetWorkspaceObj, itemsById, isUnlockedItem]);
 
   const handleCreateItem = async (type: string, explicitParentId?: string | null) => {
     const reg = host.getItemType(type);

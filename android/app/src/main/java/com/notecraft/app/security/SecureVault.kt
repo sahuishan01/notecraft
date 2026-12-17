@@ -16,6 +16,8 @@ data class VaultConfig(
     val flagSecure: Boolean = true,
     val lockMode: LockMode = LockMode.IMMEDIATE,
     val lockTimeoutMinutes: Int = 5,
+    val floatingBubblesEnabled: Boolean = false,
+    val inAppBubbleBarEnabled: Boolean = true,
 )
 
 class SecureVault(context: Context) {
@@ -52,6 +54,8 @@ class SecureVault(context: Context) {
                 flagSecure = obj.optBoolean("flagSecure", true),
                 lockMode = lockMode,
                 lockTimeoutMinutes = timeout,
+                floatingBubblesEnabled = obj.optBoolean("floatingBubblesEnabled", false),
+                inAppBubbleBarEnabled = obj.optBoolean("inAppBubbleBarEnabled", true),
             )
         } catch (_: Exception) {
             null
@@ -66,6 +70,8 @@ class SecureVault(context: Context) {
             put("flagSecure", config.flagSecure)
             put("lockMode", config.lockMode.name)
             put("lockTimeoutMinutes", LockPolicy.clampTimeoutMinutes(config.lockTimeoutMinutes))
+            put("floatingBubblesEnabled", config.floatingBubblesEnabled)
+            put("inAppBubbleBarEnabled", config.inAppBubbleBarEnabled)
         }
         val plaintext = obj.toString().toByteArray(StandardCharsets.UTF_8)
         val ciphertext = aead.encrypt(plaintext, AAD)
