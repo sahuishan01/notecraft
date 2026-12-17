@@ -33,10 +33,19 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".widgets.WidgetConfigActivity"
+            android:exported="true"
+            android:label="Configure NoteCraft Widget">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".widgets.NoteCraftQuickBarWidgetProvider"
             android:exported="true"
-            android:label="NoteCraft Quick Bar">
+            android:label="NoteCraft Workspace Widget">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -48,7 +57,7 @@
         <receiver
             android:name=".widgets.NoteCraftMiniWidgetProvider"
             android:exported="true"
-            android:label="NoteCraft New Note">
+            android:label="NoteCraft 2x2 Tile Widget">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

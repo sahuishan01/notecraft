@@ -76,6 +76,9 @@ function AuthenticatedShell() {
   const leftDrawerRef = useRef<HTMLElement | null>(null);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
+  const activeWorkspaceRef = useRef<string | 'all'>('all');
+  const activeItemRef = useRef<Item | null>(null);
+  activeWorkspaceRef.current = activeWorkspaceId;
 
   if (!dragTrackerRef.current) {
     dragTrackerRef.current = new DrawerDragTracker();
@@ -88,6 +91,79 @@ function AuthenticatedShell() {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3200);
   }, []);
+
+  const runShortcutAction = useCallback(
+    async (rawAction: string | null | undefined, fallbackItem: Item | null) => {
+      const action = rawAction?.trim().toLowerCase();
+      if (!action) return;
+      const scoped = host.createScopedHost('core-shell');
+      const wsId = activeWorkspaceRef.current;
+      const defaultParent = wsId === 'all' ? null : wsId;
+      if (action === 'open') {
+        setPaletteOpen(false);
+        return;
+      }
+      if (action === 'search') {
+        setPaletteOpen(true);
+        return;
+      }
+      if (action === 'tags') {
+        setNavMode('tags');
+        setDesktopSidebarHidden(false);
+        setLeftDrawerOpen(true);
+        return;
+      }
+      if (action === 'daily-note') {
+        const cmd = host.getCommands().find((c) => c.id === 'daily-notes.today');
+        if (cmd) {
+          await cmd.run({ host: scoped, activeItem: fallbackItem ?? activeItemRef.current });
+        }
+        setLeftDrawerOpen(false);
+        return;
+      }
+      if (action === 'new-folder') {
+        const created = await scoped.items.create({
+          type: 'folder',
+          title: 'New Folder',
+          parent_id: defaultParent ?? undefined,
+          content: {},
+          search_text: 'New Folder',
+        });
+        setActiveId(created.id);
+        setLeftDrawerOpen(false);
+        return;
+      }
+      const typeMap: Record<string, { type: string; fallbackTitle: string; fallbackContent: Record<string, unknown> }> = {
+        'new-note': {
+          type: 'note',
+          fallbackTitle: 'Untitled Note',
+          fallbackContent: { type: 'doc', content: [{ type: 'paragraph' }] },
+        },
+        'new-board': {
+          type: 'board',
+          fallbackTitle: 'Untitled Board',
+          fallbackContent: { elements: [], appState: {} },
+        },
+        'new-database': {
+          type: 'database',
+          fallbackTitle: 'Untitled Database',
+          fallbackContent: { columns: [] },
+        },
+      };
+      const target = typeMap[action];
+      if (!target) return;
+      const reg = host.getItemType(target.type);
+      const created = await scoped.items.create({
+        type: target.type,
+        title: reg?.defaultTitle ?? target.fallbackTitle,
+        parent_id: defaultParent ?? undefined,
+        content: reg?.defaultContent ?? target.fallbackContent,
+      });
+      setActiveId(created.id);
+      setLeftDrawerOpen(false);
+    },
+    [host],
+  );
 
   const refreshUserQuota = useCallback(async () => {
     try {
@@ -114,27 +190,19 @@ function AuthenticatedShell() {
         fetchedItems.find((i) => i.type !== 'record');
       if (firstRoot) setActiveId(firstRoot.id);
 
+      const win = window as Window & { __notecraftPendingAction?: string };
       const params = new URLSearchParams(window.location.search);
-      const pendingAction = params.get('action');
-      if (pendingAction) {
+      const urlAction = params.get('action');
+      const queuedAction = win.__notecraftPendingAction;
+      if (urlAction) {
         window.history.replaceState({}, '', window.location.pathname || '/');
-        const scoped = host.createScopedHost('core-shell');
-        if (pendingAction === 'search') {
-          setPaletteOpen(true);
-        } else if (pendingAction === 'daily-note') {
-          const cmd = host.getCommands().find((c) => c.id === 'daily-notes.today');
-          if (cmd) {
-            await cmd.run({ host: scoped, activeItem: firstRoot ?? null });
-          }
-        } else if (pendingAction === 'new-note') {
-          const reg = host.getItemType('note');
-          const created = await scoped.items.create({
-            type: 'note',
-            title: reg?.defaultTitle ?? 'Untitled Note',
-            content: reg?.defaultContent ?? { type: 'doc', content: [{ type: 'paragraph' }] },
-          });
-          setActiveId(created.id);
-        }
+      }
+      if (queuedAction) {
+        delete win.__notecraftPendingAction;
+      }
+      const pendingAction = urlAction || queuedAction;
+      if (pendingAction) {
+        await runShortcutAction(pendingAction, firstRoot ?? null);
       }
     } catch (err) {
       notify(`Init failed: ${(err as Error).message}`, 'error');
@@ -142,7 +210,23 @@ function AuthenticatedShell() {
     } finally {
       setLoading(false);
     }
-  }, [host, notify]);
+  }, [host, notify, runShortcutAction]);
+
+  useEffect(() => {
+    if (loading || !user) return;
+    const onNativeShortcut = (event: Event) => {
+      const detail = (event as CustomEvent<{ action?: string }>).detail;
+      const win = window as Window & { __notecraftPendingAction?: string };
+      if (win.__notecraftPendingAction) {
+        delete win.__notecraftPendingAction;
+      }
+      void runShortcutAction(detail?.action, null).catch((err) => {
+        notify(`Shortcut action failed: ${(err as Error).message}`, 'error');
+      });
+    };
+    window.addEventListener('notecraft:shortcut', onNativeShortcut);
+    return () => window.removeEventListener('notecraft:shortcut', onNativeShortcut);
+  }, [loading, user, notify, runShortcutAction]);
 
   useEffect(() => {
     host.setUIHandlers({
@@ -246,6 +330,7 @@ function AuthenticatedShell() {
     .sort((a, b) => a.title.localeCompare(b.title));
   const itemsById = buildItemMap(rootItems);
   const activeItem = items.find((i) => i.id === activeId) ?? null;
+  activeItemRef.current = activeItem;
   const activeTypeReg = activeItem ? host.getItemType(activeItem.type) : undefined;
   const isReadOnly = activeItem?.access_role === 'view';
   const organizeTarget = organizeItemId ? (items.find((i) => i.id === organizeItemId) ?? null) : null;

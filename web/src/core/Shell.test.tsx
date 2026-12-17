@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 
 vi.mock('@excalidraw/excalidraw', () => ({
   Excalidraw: () => <div data-testid="excalidraw-mock" />,
@@ -206,6 +206,74 @@ describe('Shell & AuthGate responsive UI', () => {
     render(<Shell />);
     await screen.findByPlaceholderText(/Search items or run a command/i);
     expect(window.location.search).toBe('');
+  });
+
+  it('handles warm notecraft:shortcut custom events for repeated widget launches', async () => {
+    window.history.replaceState({}, '', '/');
+    let createCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'alice',
+              role: 'user',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items' && method === 'POST') {
+        createCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        return new Response(
+          JSON.stringify({
+            id: `created-${createCalls}`,
+            type: body.type,
+            title: body.title,
+            parent_id: body.parent_id ?? null,
+            owner_id: 'u1',
+            access_role: 'owner',
+            content: body.content ?? {},
+            properties: {},
+            search_text: '',
+            created_at: 1,
+            updated_at: 1,
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    const tagsTab = await screen.findByRole('tab', { name: /^Tags$/i });
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('notecraft:shortcut', { detail: { action: 'new-board' } }));
+    });
+    await waitFor(() => expect(createCalls).toBe(1));
+
+    // Repeat widget tap of the same action runs cleanly again without reloading
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('notecraft:shortcut', { detail: { action: 'new-board' } }));
+    });
+    await waitFor(() => expect(createCalls).toBe(2));
+
+    // Tags action switches sidebar into Tags mode
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('notecraft:shortcut', { detail: { action: 'tags' } }));
+    });
+    await screen.findByText(/Tags \(0\)/i);
+    expect(tagsTab.getAttribute('aria-selected')).toBe('true');
   });
 
   it('opens Workspace Settings panel for font customizations and password change', async () => {

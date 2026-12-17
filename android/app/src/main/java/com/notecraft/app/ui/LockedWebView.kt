@@ -92,8 +92,11 @@ import java.util.Locale
 import com.notecraft.app.security.PinVerifyOutcome
 import com.notecraft.app.security.TlsPinVerifier
 import com.notecraft.app.security.VaultConfig
+import com.notecraft.app.shortcuts.ShortcutActions
+import com.notecraft.app.shortcuts.ShortcutLaunchRequest
 import com.notecraft.app.update.AppUpdater
 import com.notecraft.app.update.UpdateInfo
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,10 +106,10 @@ import kotlin.math.abs
 @Composable
 fun LockedWebView(
     config: VaultConfig,
-    pendingAction: String? = null,
+    pendingShortcut: ShortcutLaunchRequest? = null,
     allowBackHandler: Boolean = true,
     updateCheckNonce: Int = 0,
-    onActionConsumed: () -> Unit = {},
+    onActionConsumed: (ShortcutLaunchRequest) -> Unit = {},
     onOpenSettings: () -> Unit,
     onLockApp: () -> Unit,
 ) {
@@ -116,6 +119,7 @@ fun LockedWebView(
     var webLoadError by remember { mutableStateOf<String?>(null) }
     var pageProgress by remember { mutableIntStateOf(0) }
     var initialPageLoaded by remember(config, retryNonce) { mutableStateOf(false) }
+    var loadedInitialShortcutNonce by remember(config, retryNonce) { mutableLongStateOf(-1L) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var dismissedVersionCode by remember { mutableStateOf<Long?>(null) }
@@ -223,15 +227,27 @@ fun LockedWebView(
         }
     }
 
-    LaunchedEffect(pendingAction, checkOutcome, webViewRef) {
-        val action = pendingAction ?: return@LaunchedEffect
+    LaunchedEffect(pendingShortcut, checkOutcome, initialPageLoaded, webViewRef) {
+        val req = pendingShortcut ?: return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
-        if (checkOutcome is PinVerifyOutcome.Verified) {
-            val targetUrl = "${config.serverUrl}/?action=$action"
-            if (wv.url != targetUrl && wv.originalUrl != targetUrl) {
-                wv.loadUrl(targetUrl)
-            }
-            onActionConsumed()
+        if (checkOutcome !is PinVerifyOutcome.Verified) return@LaunchedEffect
+        val safeAction = ShortcutActions.sanitizeAction(req.action) ?: run {
+            onActionConsumed(req)
+            return@LaunchedEffect
+        }
+        if (req.nonce == loadedInitialShortcutNonce) {
+            onActionConsumed(req)
+            return@LaunchedEffect
+        }
+        if (initialPageLoaded) {
+            val quoted = JSONObject.quote(safeAction)
+            val script = "(function(){window.__notecraftPendingAction=$quoted;window.dispatchEvent(new CustomEvent('notecraft:shortcut',{detail:{action:$quoted}}));})();"
+            wv.evaluateJavascript(script, null)
+            onActionConsumed(req)
+        } else {
+            loadedInitialShortcutNonce = req.nonce
+            wv.loadUrl("${config.serverUrl}/?action=$safeAction")
+            onActionConsumed(req)
         }
     }
 
@@ -665,8 +681,11 @@ fun LockedWebView(
                                     }
                                 }
 
-                                val initialUrl = if (pendingAction != null) {
-                                    "${config.serverUrl}/?action=$pendingAction"
+                                val initialReq = pendingShortcut
+                                val initialSafeAction = ShortcutActions.sanitizeAction(initialReq?.action)
+                                val initialUrl = if (initialReq != null && initialSafeAction != null) {
+                                    loadedInitialShortcutNonce = initialReq.nonce
+                                    "${config.serverUrl}/?action=$initialSafeAction"
                                 } else {
                                     config.serverUrl
                                 }

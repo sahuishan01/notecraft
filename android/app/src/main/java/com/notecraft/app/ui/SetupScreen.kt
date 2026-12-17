@@ -39,11 +39,16 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -65,8 +70,14 @@ import com.notecraft.app.shortcuts.DailyNoteTileService
 import com.notecraft.app.shortcuts.QuickNoteTileService
 import com.notecraft.app.shortcuts.SearchNoteTileService
 import com.notecraft.app.update.AppUpdater
+import com.notecraft.app.widgets.BoundWidgetSummary
 import com.notecraft.app.widgets.NoteCraftMiniWidgetProvider
 import com.notecraft.app.widgets.NoteCraftQuickBarWidgetProvider
+import com.notecraft.app.widgets.WidgetActionCatalog
+import com.notecraft.app.widgets.WidgetConfigStore
+import com.notecraft.app.widgets.WidgetCustomizerEditor
+import com.notecraft.app.widgets.WidgetKind
+import com.notecraft.app.widgets.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -135,7 +146,9 @@ fun SetupScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isSettingsMode = initialConfig != null
-    BackHandler(enabled = onCancel != null) {
+    var editingWidget by remember { mutableStateOf<BoundWidgetSummary?>(null) }
+    var widgetRefreshKey by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = onCancel != null && editingWidget == null) {
         onCancel?.invoke()
     }
     var urlInput by remember { mutableStateOf(initialConfig?.serverUrl ?: "https://") }
@@ -150,6 +163,21 @@ fun SetupScreen(
     var shortcutStatus by remember { mutableStateOf<String?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
+    val widgetStore = remember(context) { WidgetConfigStore(context) }
+    val activeWidgets = remember(widgetRefreshKey) { widgetStore.listActiveWidgets() }
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        if (lifecycleOwner == null) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                widgetRefreshKey += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
     var probeResult by remember {
         mutableStateOf(
             initialConfig?.let {
@@ -436,22 +464,44 @@ fun SetupScreen(
                         shortcutStatus = requestPinAppWidget(
                             context,
                             NoteCraftQuickBarWidgetProvider::class.java,
-                            "NoteCraft Quick Bar",
+                            "NoteCraft Workspace Widget",
                         )
                     },
                 ) {
-                    Text("Pin Quick Bar Widget", color = SageAccent)
+                    Text("Pin Workspace Widget (2x2+)", color = SageAccent)
                 }
                 OutlinedButton(
                     onClick = {
                         shortcutStatus = requestPinAppWidget(
                             context,
                             NoteCraftMiniWidgetProvider::class.java,
-                            "NoteCraft New Note",
+                            "NoteCraft 2x2 Tile Widget",
                         )
                     },
                 ) {
-                    Text("Pin 1x1 Note Widget", color = SageAccent)
+                    Text("Pin 2x2 Tile Widget", color = SageAccent)
+                }
+                OutlinedButton(
+                    onClick = {
+                        editingWidget = BoundWidgetSummary(
+                            appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID,
+                            kind = WidgetKind.QUICK_BAR,
+                            customization = widgetStore.loadDefault(WidgetKind.QUICK_BAR),
+                        )
+                    },
+                ) {
+                    Text("Customize Workspace Layout", color = AlabasterText)
+                }
+                OutlinedButton(
+                    onClick = {
+                        editingWidget = BoundWidgetSummary(
+                            appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID,
+                            kind = WidgetKind.COMPACT,
+                            customization = widgetStore.loadDefault(WidgetKind.COMPACT),
+                        )
+                    },
+                ) {
+                    Text("Customize 2x2 Tile Layout", color = AlabasterText)
                 }
                 OutlinedButton(
                     onClick = {
@@ -490,6 +540,47 @@ fun SetupScreen(
                     Text("Add Tile: Search", color = AlabasterText)
                 }
             }
+            if (activeWidgets.isNotEmpty()) {
+                Text(
+                    text = "Pinned Home Screen Widgets (${activeWidgets.size})",
+                    color = SageAccent,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    activeWidgets.forEach { bound ->
+                        val summaryLabels = bound.customization.actions.joinToString(", ") { act ->
+                            WidgetActionCatalog.optionFor(act)?.shortLabel ?: act
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(SlateBg, RoundedCornerShape(8.dp))
+                                .border(1.dp, SlateBorder, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${bound.kind.displayName} #${bound.appWidgetId}",
+                                    color = AlabasterText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = summaryLabels,
+                                    color = MutedText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            OutlinedButton(onClick = { editingWidget = bound }) {
+                                Text("Customize", color = SageAccent)
+                            }
+                        }
+                    }
+                }
+            }
             if (shortcutStatus != null) {
                 Text(
                     text = shortcutStatus!!,
@@ -498,6 +589,35 @@ fun SetupScreen(
                 )
             }
         }
+    }
+
+    val targetWidget = editingWidget
+    if (targetWidget != null) {
+        val headerLabel = if (targetWidget.appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            "Customize ${targetWidget.kind.displayName} #${targetWidget.appWidgetId}"
+        } else {
+            "Customize Default ${targetWidget.kind.displayName}"
+        }
+        WidgetCustomizerEditor(
+            titleText = headerLabel,
+            kind = targetWidget.kind,
+            initial = targetWidget.customization,
+            onSave = { updated ->
+                if (targetWidget.appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    widgetStore.saveForWidget(targetWidget.appWidgetId, targetWidget.kind, updated)
+                    WidgetUpdater.refreshWidget(context, targetWidget.appWidgetId, targetWidget.kind)
+                    shortcutStatus = "Updated widget #${targetWidget.appWidgetId}."
+                } else {
+                    widgetStore.saveDefault(targetWidget.kind, updated)
+                    WidgetUpdater.refreshAllWidgets(context)
+                    shortcutStatus = "Saved default ${targetWidget.kind.displayName} layout."
+                }
+                editingWidget = null
+                widgetRefreshKey += 1
+            },
+            onCancel = { editingWidget = null },
+        )
+        return
     }
 
     Column(

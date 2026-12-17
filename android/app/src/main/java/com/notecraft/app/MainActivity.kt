@@ -44,8 +44,10 @@ import com.notecraft.app.security.SecureVault
 import com.notecraft.app.security.SecurityGuard
 import com.notecraft.app.security.VaultConfig
 import com.notecraft.app.shortcuts.ShortcutActions
+import com.notecraft.app.shortcuts.ShortcutLaunchRequest
 import com.notecraft.app.ui.LockedWebView
 import com.notecraft.app.ui.SetupScreen
+import com.notecraft.app.widgets.WidgetUpdater
 
 class MainActivity : FragmentActivity() {
     private lateinit var vault: SecureVault
@@ -54,7 +56,8 @@ class MainActivity : FragmentActivity() {
     private var editingSettings by mutableStateOf(false)
     private var authError by mutableStateOf<String?>(null)
     private var tamperWarning by mutableStateOf<String?>(null)
-    private var pendingShortcutAction by mutableStateOf<String?>(null)
+    private var pendingShortcutRequest by mutableStateOf<ShortcutLaunchRequest?>(null)
+    private var shortcutNonceCounter = 0L
     private var settingsReturnNonce by mutableIntStateOf(0)
 
     private var sameProcessUnlocked = false
@@ -107,6 +110,7 @@ class MainActivity : FragmentActivity() {
         )
 
         evaluateLockStateOnForeground()
+        WidgetUpdater.refreshAllWidgets(this)
 
         setContent {
             MaterialTheme(
@@ -179,10 +183,14 @@ class MainActivity : FragmentActivity() {
                             key(activeConfig.serverUrl, activeConfig.spkiPin) {
                                 LockedWebView(
                                     config = activeConfig,
-                                    pendingAction = pendingShortcutAction,
+                                    pendingShortcut = pendingShortcutRequest,
                                     allowBackHandler = !editingSettings,
                                     updateCheckNonce = settingsReturnNonce,
-                                    onActionConsumed = { pendingShortcutAction = null },
+                                    onActionConsumed = { consumed ->
+                                        if (pendingShortcutRequest?.nonce == consumed.nonce) {
+                                            pendingShortcutRequest = null
+                                        }
+                                    },
                                     onOpenSettings = { editingSettings = true },
                                     onLockApp = {
                                         lockNowAndPrompt()
@@ -224,6 +232,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         if (hasSeenStart) {
             evaluateLockStateOnForeground()
+        WidgetUpdater.refreshAllWidgets(this)
         }
         hasSeenStart = true
     }
@@ -282,11 +291,13 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun captureShortcutIntent(intent: Intent?) {
-        val action = ShortcutActions.sanitizeAction(
-            intent?.getStringExtra(ShortcutActions.EXTRA_SHORTCUT_ACTION),
-        )
+        val action = ShortcutActions.parseActionFromIntent(intent)
         if (action != null) {
-            pendingShortcutAction = action
+            shortcutNonceCounter += 1L
+            pendingShortcutRequest = ShortcutLaunchRequest(
+                action = action,
+                nonce = shortcutNonceCounter,
+            )
         }
     }
 
