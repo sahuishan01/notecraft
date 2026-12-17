@@ -202,36 +202,37 @@ async fn load_config_row(pool: &SqlitePool) -> Result<UpdateConfigRow, AppError>
     Ok(row)
 }
 
-async fn fetch_latest_github_release(
-    repo: &str,
+fn parse_semver_tuple(version_name: &str) -> (i64, i64, i64) {
+    let clean = version_name
+        .trim()
+        .trim_start_matches('v')
+        .split('-')
+        .next()
+        .unwrap_or(version_name);
+    let mut parts = clean.split('.').filter_map(|p| p.parse::<i64>().ok());
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+struct ReleaseCandidate<'a> {
+    version_code: i64,
+    semver: (i64, i64, i64),
+    release: &'a GhRelease,
+    asset: &'a GhAsset,
+    version_name: String,
+    body: String,
+}
+
+fn select_best_release<'a>(
+    releases: &'a [GhRelease],
     tag_prefix: &str,
     preferred_suffix: &str,
     preferred_prefix: Option<&str>,
-) -> Result<Option<CachedGithubRelease>, AppError> {
-    if !repo.contains('/') || repo.contains("..") {
-        return Err(AppError::BadRequest("invalid github_repo format".into()));
-    }
-
-    let client = get_github_api_client()?;
-
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| AppError::BadRequest(format!("github fetch failed: {e}")))?;
-
-    if !resp.status().is_success() {
-        return Err(AppError::BadRequest(format!(
-            "github releases returned HTTP {}",
-            resp.status()
-        )));
-    }
-
-    let releases: Vec<GhRelease> = resp
-        .json()
-        .await
-        .map_err(|e| AppError::BadRequest(format!("invalid github release json: {e}")))?;
+) -> Option<(&'a GhRelease, &'a GhAsset, String, i64, String)> {
+    let mut best: Option<ReleaseCandidate<'a>> = None;
 
     for rel in releases {
         if rel.draft || rel.prerelease || !rel.tag_name.starts_with(tag_prefix) {
@@ -255,37 +256,91 @@ async fn fetch_latest_github_release(
             continue;
         };
 
-        let mut sha256 = String::new();
-        if let Some(sums_asset) = rel
-            .assets
-            .iter()
-            .find(|a| a.name == "SHA256SUMS.txt" && a.browser_download_url.starts_with("https://"))
-        {
-            if let Ok(sums_resp) = client.get(&sums_asset.browser_download_url).send().await {
-                if let Ok(text) = sums_resp.text().await {
-                    sha256 = parse_sha256_for_apk(&text, &target_asset.name);
-                }
-            }
-        }
-
         let version_name = rel
             .tag_name
             .strip_prefix(tag_prefix)
             .unwrap_or(&rel.tag_name)
             .to_string();
-        let body = rel.body.unwrap_or_default();
+        let body = rel.body.clone().unwrap_or_default();
         let version_code = parse_version_code(&version_name, &body);
+        let semver = parse_semver_tuple(&version_name);
 
-        return Ok(Some(CachedGithubRelease {
-            version_name,
-            version_code,
-            apk_url: target_asset.browser_download_url.clone(),
-            sha256,
-            release_notes: body,
-        }));
+        let is_newer = match best {
+            Some(ref b) => (version_code, semver) > (b.version_code, b.semver),
+            None => true,
+        };
+        if is_newer {
+            best = Some(ReleaseCandidate {
+                version_code,
+                semver,
+                release: rel,
+                asset: target_asset,
+                version_name,
+                body,
+            });
+        }
     }
 
-    Ok(None)
+    best.map(|b| (b.release, b.asset, b.version_name, b.version_code, b.body))
+}
+
+async fn fetch_latest_github_release(
+    repo: &str,
+    tag_prefix: &str,
+    preferred_suffix: &str,
+    preferred_prefix: Option<&str>,
+) -> Result<Option<CachedGithubRelease>, AppError> {
+    if !repo.contains('/') || repo.contains("..") {
+        return Err(AppError::BadRequest("invalid github_repo format".into()));
+    }
+
+    let client = get_github_api_client()?;
+
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=50");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("github fetch failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(AppError::BadRequest(format!(
+            "github releases returned HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let releases: Vec<GhRelease> = resp
+        .json()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("invalid github release json: {e}")))?;
+
+    let Some((rel, target_asset, version_name, version_code, body)) =
+        select_best_release(&releases, tag_prefix, preferred_suffix, preferred_prefix)
+    else {
+        return Ok(None);
+    };
+
+    let mut sha256 = String::new();
+    if let Some(sums_asset) = rel
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS.txt" && a.browser_download_url.starts_with("https://"))
+    {
+        if let Ok(sums_resp) = client.get(&sums_asset.browser_download_url).send().await {
+            if let Ok(text) = sums_resp.text().await {
+                sha256 = parse_sha256_for_apk(&text, &target_asset.name);
+            }
+        }
+    }
+
+    Ok(Some(CachedGithubRelease {
+        version_name,
+        version_code,
+        apk_url: target_asset.browser_download_url.clone(),
+        sha256,
+        release_notes: body,
+    }))
 }
 
 async fn resolve_github_cached(
@@ -599,4 +654,40 @@ pub async fn put_admin_update_config(
 
     let updated = load_config_row(&pool).await?;
     Ok(Json(AppUpdateConfig::from(updated)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_highest_version_release_even_when_sorted_lexicographically() {
+        let releases = vec![
+            GhRelease {
+                tag_name: "android-v0.3.9".to_string(),
+                draft: false,
+                prerelease: false,
+                body: Some("VersionCode: 18".to_string()),
+                assets: vec![GhAsset {
+                    name: "notecraft-0.3.9-release.apk".to_string(),
+                    browser_download_url: "https://github.com/a/b/releases/download/android-v0.3.9/app.apk".to_string(),
+                }],
+            },
+            GhRelease {
+                tag_name: "android-v0.3.10".to_string(),
+                draft: false,
+                prerelease: false,
+                body: Some("VersionCode: 19".to_string()),
+                assets: vec![GhAsset {
+                    name: "notecraft-0.3.10-release.apk".to_string(),
+                    browser_download_url: "https://github.com/a/b/releases/download/android-v0.3.10/app.apk".to_string(),
+                }],
+            },
+        ];
+
+        let (_, _, vname, code, _) =
+            select_best_release(&releases, "android-v", ".apk", None).unwrap();
+        assert_eq!(vname, "0.3.10");
+        assert_eq!(code, 19);
+    }
 }
