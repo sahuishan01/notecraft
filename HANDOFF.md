@@ -1,6 +1,6 @@
 # NoteCraft — Project Handoff & Operational Status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Current Deployment State
 - **Production URL**: `https://notes.algosculptor.com` (Caddy `/etc/caddy/sites/notecraft.caddy` -> `127.0.0.1:8150`)
@@ -9,7 +9,7 @@ Last updated: 2026-12-17
   - `caddy.service`: reverse proxy + TLS termination
   - `github-runner@notecraft.service`: self-hosted Actions runner (`heaven` label) for Android CI & signed releases
 - **Latest Releases**:
-  - **Android**: Tag `android-v0.3.10` (`VersionCode: 19`), signed `notecraft-0.3.10-release.apk` (2.54 MiB) + `notecraft-0.3.10-release.aab` (4.94 MiB) + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via `/api/v1/app/update`.
+  - **Android**: Tag `android-v0.3.11` (`VersionCode: 20`), signed `notecraft-0.3.11-release.apk` (2.54 MiB) + `notecraft-0.3.11-release.aab` (4.95 MiB) + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via `/api/v1/app/update`.
   - **Windows Desktop**: Tag `desktop-v0.2.1` (`VersionCode: 201`), Pure Win32 portable binary `notecraft-desktop-0.2.1-x86_64-pc-windows-msvc.exe` (455.50 KiB) + per-user Inno Setup installer `notecraft-desktop-setup-0.2.1.exe` (2.18 MiB) + `SHA256SUMS.txt` + SLSA provenance published on GitHub Releases and served via `/api/v1/app/update?platform=windows`.
 
 ## Implemented Scope
@@ -25,7 +25,7 @@ Last updated: 2026-12-17
 - **Android UI Cohesion & Floating Note Bubbles (`android/` + `web/`)**:
   - Unified Grounded Warmth theming (`SetupScreen.kt` dark `#191D1B` inputs, sage `#84AC97` switches/cards; `LockedWebView.kt` rounded `#242926` error states).
   - Persistent minimize-ready floating bubbles (`floatingBubblesEnabled = true` default, foreground-safe `BubbleOverlayService.kt` startup in `MainActivity.onResume`, in-app bubble deduplication while overlay runs, top-left `×` close badges, bottom-center drag-to-close drop zones on both overlay and in-app bubbles, pinned-TLS `BubbleApiClient.kt` + live WebView `CookieManager` read/create/save, and biometric lock shield).
-  - Wired `NoteCraftAndroid.syncBubbleContext` and `window.notecraftOpenItem` in `web/src/core/Shell.tsx` + `androidBridge.ts` to stream unlocked workspace & opened note state safely to native Android bubbles.
+  - Wired `NoteCraftAndroid.syncBubbleContext`, `NoteCraftAndroid.popOutBubble`, and `window.notecraftOpenItem` in `web/src/core/Shell.tsx` + `androidBridge.ts` to stream unlocked workspace & opened note state safely and let users directly pop any unlocked note back out into a native Android bubble (even after all bubbles are closed), alongside CryptoObject-bound AES-256-GCM biometric authentication (`SecurityGuard.kt`, resolving GitHub CodeQL Alert #1) and clean Web production dependencies (`0` `npm audit --omit=dev` vulnerabilities).
 - **Organization — Workspaces, Infinite Folders, Daily Auto-Grouping & Tagging (Complete)**:
   - Removed the left-sidebar create grid in favor of the bottom-right `QuickActionFab`, empty-state actions, and per-folder/workspace actions.
   - Added top-level `workspace` containers, persistent workspace selection (`notecraft-active-workspace` / `?workspace=`) scoping newly created notes/boards/databases/folders/daily-notes into the selected workspace via `Shell.tsx` and `PluginHost.ts`, infinite nested `folder` trees, drag-and-drop reparenting, `Organize & Tag` modal (`OrganizeModal.tsx`), `FolderView.tsx` main-pane overview, `[Folders | Tags]` sidebar grouping, live `#nested/tag` extraction in `plugin-notes`, `#tag` search in `plugin-search`, and automatic `Daily Notes / YYYY-MM` folder + `#daily` grouping in `plugin-daily-notes`.
