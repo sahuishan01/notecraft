@@ -604,6 +604,54 @@ pub struct BubbleTaskPanelItem {
     pub read_only: bool,
 }
 
+/// Selects only unlocked, non-archived active note IDs (currently open, compacted, or tracked
+/// in sticky layouts) in MRU order for the single stacked desktop bubble.
+pub fn select_opened_bubble_item_ids(
+    items: &[Item],
+    locks: &[WorkspaceLockStatus],
+    opened_note_ids: &[String],
+    compacted_note_ids: &[String],
+    active_window_ids: &[String],
+    saved_layout_ids: &[String],
+) -> Vec<String> {
+    let is_eligible = |id: &String| -> bool {
+        let is_active = active_window_ids.iter().any(|x| x == id)
+            || compacted_note_ids.iter().any(|x| x == id)
+            || saved_layout_ids.iter().any(|x| x == id);
+        if !is_active {
+            return false;
+        }
+        let Some(item) = items
+            .iter()
+            .find(|i| &i.id == id && !i.is_archived && i.item_type != "workspace" && i.item_type != "folder")
+        else {
+            return false;
+        };
+        if let Some(ws_id) = root_workspace_for_item(items, &item.id) {
+            if workspace_is_locked(locks, &ws_id) {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut out = Vec::new();
+    for id in opened_note_ids
+        .iter()
+        .chain(compacted_note_ids.iter())
+        .chain(active_window_ids.iter())
+        .chain(saved_layout_ids.iter())
+    {
+        if !out.iter().any(|x| x == id) && is_eligible(id) {
+            out.push(id.clone());
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 pub fn build_bubble_tasks(items: &[Item], locks: &[WorkspaceLockStatus]) -> Vec<BubbleTaskPanelItem> {
     let mut out = Vec::new();
     for item in items {
@@ -975,5 +1023,16 @@ mod tests {
         assert_eq!(tasks[0].text, "Review PR");
         assert_eq!(filter_bubble_tasks(&tasks, "review", Some("ws-2"), false).len(), 1);
         assert!(filter_bubble_tasks(&tasks, "other", None, false).is_empty());
+
+        let selected = select_opened_bubble_item_ids(
+            &items,
+            &locks,
+            &["n-1".into(), "stale-closed".into(), "n-2".into(), "n-gen".into()],
+            &["n-gen".into()],
+            &["n-2".into()],
+            &[],
+        );
+        // Excludes locked ws-1 ("n-1") and inactive history ("stale-closed"), keeping only active/compacted unlocked notes.
+        assert_eq!(selected, vec!["n-2".to_string(), "n-gen".to_string()]);
     }
 }

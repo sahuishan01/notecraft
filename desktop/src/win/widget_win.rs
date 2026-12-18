@@ -5,7 +5,7 @@ use crate::win::theme::{
 };
 use crate::win::tray::{
     WM_APP_HIDE_WIDGET, WM_APP_SWITCH_WORKSPACE, WM_APP_TOGGLE_WIDGET_TOP,
-    WM_APP_WIDGET_ACTION, WM_APP_WIDGET_COMPACT, WM_APP_WIDGET_LAYOUT_CHANGED,
+    WM_APP_WIDGET_ACTION, WM_APP_WIDGET_LAYOUT_CHANGED,
 };
 use crate::win::{
     create_title_font, create_ui_font, draw_resize_grip, edge_resize_hit_test, enable_dark_chrome,
@@ -38,7 +38,6 @@ pub const ACTION_STICKY_PAD: usize = 103;
 pub const ACTION_SEARCH: usize = 104;
 pub const ACTION_LOCK_ALL: usize = 105;
 const BTN_PIN: usize = 201;
-const BTN_BUBBLE: usize = 202;
 const BTN_HIDE: usize = 203;
 const BTN_SWITCH_WS: usize = 204;
 
@@ -60,7 +59,6 @@ struct WidgetState {
     actions: Vec<String>,
     action_buttons: Vec<(usize, HWND)>,
     btn_pin: HWND,
-    btn_bubble: HWND,
     btn_hide: HWND,
     btn_switch_ws: HWND,
     bg_brush: HBRUSH,
@@ -180,7 +178,7 @@ pub fn create_or_show_widget(
             BTN_PIN,
             if cfg.always_on_top { "Top" } else { "Pin" },
             CtrlBounds {
-                x: w - 120,
+                x: w - 86,
                 y: 8,
                 w: 44,
                 h: 24,
@@ -189,21 +187,6 @@ pub fn create_or_show_widget(
             ButtonRole::Pill {
                 active: cfg.always_on_top,
             },
-            COLOR_SURFACE,
-        );
-
-        let btn_bubble = create_modern_pill_button(
-            hwnd,
-            BTN_BUBBLE,
-            "o",
-            CtrlBounds {
-                x: w - 70,
-                y: 8,
-                w: 28,
-                h: 24,
-            },
-            font_small,
-            ButtonRole::Subtle,
             COLOR_SURFACE,
         );
 
@@ -248,7 +231,6 @@ pub fn create_or_show_widget(
             actions: cfg.actions.clone(),
             action_buttons: Vec::new(),
             btn_pin,
-            btn_bubble,
             btn_hide,
             btn_switch_ws,
             bg_brush,
@@ -343,8 +325,7 @@ unsafe fn layout_widget_children(hwnd: HWND, state: &WidgetState) {
     let w = (rc.right - rc.left).max(260);
     let h = (rc.bottom - rc.top).max(190);
 
-    MoveWindow(state.btn_pin, w - 120, 8, 44, 24, 1);
-    MoveWindow(state.btn_bubble, w - 70, 8, 28, 24, 1);
+    MoveWindow(state.btn_pin, w - 86, 8, 44, 24, 1);
     MoveWindow(state.btn_hide, w - 36, 8, 26, 24, 1);
     MoveWindow(state.btn_switch_ws, w - 78, 49, 64, 24, 1);
 
@@ -486,10 +467,6 @@ unsafe extern "system" fn widget_wnd_proc(
                 match cmd {
                     BTN_PIN => {
                         PostMessageW(state.tray_hwnd, WM_APP_TOGGLE_WIDGET_TOP, 0, 0);
-                        return 0;
-                    }
-                    BTN_BUBBLE => {
-                        PostMessageW(state.tray_hwnd, WM_APP_WIDGET_COMPACT, 0, 0);
                         return 0;
                     }
                     BTN_HIDE => {
