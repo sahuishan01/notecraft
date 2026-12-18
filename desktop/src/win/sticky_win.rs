@@ -10,8 +10,9 @@ use crate::win::theme::{
     style_modern_edit, ButtonRole, CtrlBounds,
 };
 use crate::win::tray::{
-    WM_APP_RELOCK_WORKSPACE_FROM_STICKY, WM_APP_SAVE_STICKY, WM_APP_STICKY_CLOSED,
-    WM_APP_STICKY_COMPACT, WM_APP_STICKY_LAYOUT_CHANGED, WM_APP_TOGGLE_NOTE_STICKY,
+    WM_APP_BUBBLE_CLICK_MANAGE, WM_APP_RELOCK_WORKSPACE_FROM_STICKY, WM_APP_SAVE_STICKY,
+    WM_APP_STICKY_CLOSED, WM_APP_STICKY_COMPACT, WM_APP_STICKY_LAYOUT_CHANGED,
+    WM_APP_TOGGLE_NOTE_STICKY,
 };
 use crate::win::{
     apply_font, apply_window_opacity, create_title_font, create_ui_font, draw_resize_grip,
@@ -54,6 +55,7 @@ const BTN_MODE: usize = 307;
 const BTN_STICKY: usize = 308;
 const BTN_OPACITY: usize = 309;
 const BTN_COMPACT: usize = 310;
+const BTN_BROWSE: usize = 311;
 const TIMER_DEBOUNCE_SYNC: usize = 1;
 
 pub struct StickySavePayload {
@@ -94,6 +96,7 @@ struct StickyState {
     btn_web: HWND,
     btn_bubble: HWND,
     btn_close: HWND,
+    btn_browse: HWND,
     bg_brush: HBRUSH,
     surface_brush: HBRUSH,
     edit_brush: HBRUSH,
@@ -377,6 +380,21 @@ pub fn create_sticky_window(
             COLOR_SURFACE,
         );
 
+        let btn_browse = create_modern_pill_button(
+            hwnd,
+            BTN_BROWSE,
+            "Browse",
+            CtrlBounds {
+                x: 0,
+                y: 42,
+                w: 56,
+                h: 20,
+            },
+            font_ui,
+            ButtonRole::Secondary,
+            COLOR_BG,
+        );
+
         let edit_style = (WS_CHILD
             | WS_VISIBLE
             | WS_VSCROLL
@@ -450,6 +468,7 @@ pub fn create_sticky_window(
             btn_web,
             btn_bubble,
             btn_close,
+            btn_browse,
             bg_brush,
             surface_brush,
             edit_brush,
@@ -603,7 +622,9 @@ fn sticky_body_top(state: &StickyState) -> i32 {
 
 fn sticky_right_reserved(state: &StickyState) -> i32 {
     let mut r = 214; // close + bubble + compact + opacity + pin + sticky
-    if !state.compact_chrome {
+    if state.compact_chrome {
+        r += 54; // browse pill inline in compact mode
+    } else {
         r += 40; // web
         if !state.btn_lock.is_null() {
             r += 42;
@@ -637,6 +658,8 @@ unsafe fn layout_sticky_children(hwnd: HWND, state: &StickyState) {
         if !state.btn_lock.is_null() {
             ShowWindow(state.btn_lock, SW_HIDE);
         }
+        x -= 54;
+        MoveWindow(state.btn_browse, x, btn_y, 50, btn_h, 1);
     } else {
         ShowWindow(state.btn_web, SW_SHOW);
         x -= 40;
@@ -646,6 +669,7 @@ unsafe fn layout_sticky_children(hwnd: HWND, state: &StickyState) {
             x -= 42;
             MoveWindow(state.btn_lock, x, btn_y, 38, btn_h, 1);
         }
+        MoveWindow(state.btn_browse, (w - 68).max(14), 42, 56, 20, 1);
     }
     x -= 26;
     MoveWindow(state.btn_compact, x, btn_y, 22, btn_h, 1);
@@ -908,6 +932,10 @@ unsafe extern "system" fn sticky_wnd_proc(
                         DestroyWindow(hwnd);
                         return 0;
                     }
+                    BTN_BROWSE => {
+                        PostMessageW(state.tray_hwnd, WM_APP_BUBBLE_CLICK_MANAGE, 0, 0);
+                        return 0;
+                    }
                     _ => {}
                 }
             }
@@ -1073,7 +1101,7 @@ unsafe extern "system" fn sticky_wnd_proc(
                     let mut b_rc = RECT {
                         left: 14,
                         top,
-                        right: rc.right - 14,
+                        right: (rc.right - if state.compact_chrome { 14 } else { 76 }).max(40),
                         bottom: body_top - 4,
                     };
                     let b_w = utf16(banner);
@@ -1086,7 +1114,7 @@ unsafe extern "system" fn sticky_wnd_proc(
                     let mut st_rc = RECT {
                         left: 14,
                         top: 42,
-                        right: rc.right - 14,
+                        right: (rc.right - 76).max(40),
                         bottom: 62,
                     };
                     let st_w = utf16(&state.status_text);

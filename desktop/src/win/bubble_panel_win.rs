@@ -28,16 +28,16 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetWindowLongPtrW, GetWindowRect, LoadCursorW,
-    MoveWindow, PostMessageW, RegisterClassExW, SendMessageW, SetWindowLongPtrW, ShowWindow,
-    EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTCAPTION, IDC_ARROW, SW_HIDE, SW_SHOW, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SIZE, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
-    WS_THICKFRAME, WS_VISIBLE,
+    MoveWindow, PostMessageW, RegisterClassExW, SendMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindow, EN_CHANGE, ES_AUTOHSCROLL, GWLP_USERDATA, HTCAPTION, IDC_ARROW,
+    SW_HIDE, SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 static REGISTER_PANEL: Once = Once::new();
@@ -76,6 +76,7 @@ enum RowClickZone {
     Main,
     Action,
     Pin,
+    Close,
 }
 
 struct PanelState {
@@ -349,9 +350,25 @@ pub fn create_bubble_panel(
         layout_panel_children(hwnd, &*ptr);
         enable_dark_chrome(hwnd, true);
         ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetFocus((*ptr).edit_search);
         InvalidateRect(hwnd, std::ptr::null(), 1);
         hwnd
     }
+}
+
+/// # Safety
+/// `hwnd` must be null or a valid `NoteCraftBubbleNotesPanel` handle owned by this thread.
+pub unsafe fn focus_bubble_panel_search(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PanelState;
+    if ptr.is_null() {
+        return;
+    }
+    SetForegroundWindow(hwnd);
+    SetFocus((*ptr).edit_search);
 }
 
 /// # Safety
@@ -459,20 +476,39 @@ unsafe fn layout_panel_children(hwnd: HWND, st: &PanelState) {
     MoveWindow(st.btn_close_all, w - 102, h - 30, 78, 22, 1);
 }
 
-fn note_row_action_rect(row_rc: &RECT) -> RECT {
+fn note_row_close_rect(row_rc: &RECT) -> RECT {
     RECT {
-        left: row_rc.right - 68,
+        left: row_rc.right - 34,
         top: row_rc.top + 11,
         right: row_rc.right - 10,
         bottom: row_rc.bottom - 11,
     }
 }
 
-fn note_row_pin_rect(row_rc: &RECT) -> RECT {
+fn note_row_action_rect(row_rc: &RECT, has_close: bool) -> RECT {
+    let right = if has_close {
+        row_rc.right - 40
+    } else {
+        row_rc.right - 10
+    };
     RECT {
-        left: row_rc.right - 98,
+        left: right - 54,
         top: row_rc.top + 11,
-        right: row_rc.right - 74,
+        right,
+        bottom: row_rc.bottom - 11,
+    }
+}
+
+fn note_row_pin_rect(row_rc: &RECT, has_close: bool) -> RECT {
+    let right = if has_close {
+        row_rc.right - 100
+    } else {
+        row_rc.right - 70
+    };
+    RECT {
+        left: right - 24,
+        top: row_rc.top + 11,
+        right,
         bottom: row_rc.bottom - 11,
     }
 }
@@ -517,9 +553,15 @@ fn hit_test_row(st: &PanelState, rc: &RECT, lx: i32, ly: i32) -> Option<(usize, 
     };
     let zone = match st.tab {
         PanelTab::Notes => {
-            if point_in_rect(&note_row_action_rect(&row_rc), lx, ly) {
+            let has_close = st
+                .filtered_entries
+                .get(idx)
+                .is_some_and(|e| e.is_active_in_bubble());
+            if has_close && point_in_rect(&note_row_close_rect(&row_rc), lx, ly) {
+                RowClickZone::Close
+            } else if point_in_rect(&note_row_action_rect(&row_rc, has_close), lx, ly) {
                 RowClickZone::Action
-            } else if point_in_rect(&note_row_pin_rect(&row_rc), lx, ly) {
+            } else if point_in_rect(&note_row_pin_rect(&row_rc, has_close), lx, ly) {
                 RowClickZone::Pin
             } else {
                 RowClickZone::Main
@@ -758,7 +800,7 @@ unsafe extern "system" fn panel_wnd_proc(
                                             Box::into_raw(Box::new(id)) as isize,
                                         );
                                     }
-                                    RowClickZone::Action if entry.is_active_in_bubble() => {
+                                    RowClickZone::Close if entry.is_active_in_bubble() => {
                                         PostMessageW(
                                             st.tray_hwnd,
                                             WM_APP_BUBBLE_CLOSE_NOTE,
@@ -766,7 +808,7 @@ unsafe extern "system" fn panel_wnd_proc(
                                             Box::into_raw(Box::new(id)) as isize,
                                         );
                                     }
-                                    _ => {
+                                    RowClickZone::Action | RowClickZone::Main | RowClickZone::Close => {
                                         PostMessageW(
                                             st.tray_hwnd,
                                             WM_APP_BUBBLE_OPEN_NOTE,
@@ -934,7 +976,8 @@ unsafe extern "system" fn panel_wnd_proc(
                                 };
                                 draw_round_rect(hdc, &row_rc, bg, border, 8);
 
-                                let pin_rc = note_row_pin_rect(&row_rc);
+                                let has_close = entry.is_active_in_bubble();
+                                let pin_rc = note_row_pin_rect(&row_rc, has_close);
                                 let (pin_bg, pin_fg, pin_lbl) = if entry.is_sticky {
                                     (COLOR_ACCENT_SOFT, COLOR_ACCENT_CONTRAST, "★")
                                 } else {
@@ -952,15 +995,21 @@ unsafe extern "system" fn panel_wnd_proc(
                                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                                 );
 
-                                let act_rc = note_row_action_rect(&row_rc);
-                                let (act_bg, act_fg, act_lbl) = if entry.is_active_in_bubble() {
-                                    (COLOR_DANGER_BG, COLOR_DANGER, "Close")
+                                let act_rc = note_row_action_rect(&row_rc, has_close);
+                                let act_lbl = if entry.is_open_window {
+                                    "Show"
                                 } else {
-                                    (COLOR_ACCENT_SOFT, COLOR_ACCENT_CONTRAST, "Open")
+                                    "Open"
                                 };
-                                draw_round_rect(hdc, &act_rc, act_bg, act_bg, 6);
+                                draw_round_rect(
+                                    hdc,
+                                    &act_rc,
+                                    COLOR_ACCENT_SOFT,
+                                    COLOR_ACCENT_SOFT,
+                                    6,
+                                );
 
-                                SetTextColor(hdc, act_fg);
+                                SetTextColor(hdc, COLOR_ACCENT_CONTRAST);
                                 let mut act_txt_rc = act_rc;
                                 DrawTextW(
                                     hdc,
@@ -969,6 +1018,26 @@ unsafe extern "system" fn panel_wnd_proc(
                                     &mut act_txt_rc,
                                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                                 );
+
+                                if has_close {
+                                    let close_rc = note_row_close_rect(&row_rc);
+                                    draw_round_rect(
+                                        hdc,
+                                        &close_rc,
+                                        COLOR_DANGER_BG,
+                                        COLOR_DANGER_BG,
+                                        6,
+                                    );
+                                    SetTextColor(hdc, COLOR_DANGER);
+                                    let mut close_txt = close_rc;
+                                    DrawTextW(
+                                        hdc,
+                                        utf16("×").as_ptr(),
+                                        -1,
+                                        &mut close_txt,
+                                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                                    );
+                                }
 
                                 SelectObject(hdc, st.font_ui as _);
                                 SetTextColor(hdc, COLOR_TEXT);
@@ -996,11 +1065,16 @@ unsafe extern "system" fn panel_wnd_proc(
                                     },
                                 );
                                 let status = if entry.is_open_window {
-                                    " · Open Window"
+                                    " · Open"
                                 } else if entry.is_in_bubble {
-                                    " · In Bubble"
+                                    " · Bubble"
                                 } else {
                                     ""
+                                };
+                                let subtitle = if entry.search_text.is_empty() {
+                                    format!("{}{}", entry.location_label, status)
+                                } else {
+                                    format!("{}{} — {}", entry.location_label, status, entry.search_text)
                                 };
                                 let mut sub_rc = RECT {
                                     left: row_rc.left + 10,
@@ -1010,7 +1084,7 @@ unsafe extern "system" fn panel_wnd_proc(
                                 };
                                 DrawTextW(
                                     hdc,
-                                    utf16(&format!("{}{}", entry.location_label, status)).as_ptr(),
+                                    utf16(&subtitle).as_ptr(),
                                     -1,
                                     &mut sub_rc,
                                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,

@@ -1,6 +1,6 @@
 use crate::win::tray::{
-    WM_APP_BUBBLE_CLICK_MANAGE, WM_APP_BUBBLE_CLICK_NOTE, WM_APP_BUBBLE_CLOSE_ALL_NOTES,
-    WM_APP_BUBBLE_CLOSE_NOTE, WM_APP_BUBBLE_CONTEXT, WM_APP_BUBBLE_MOVED,
+    WM_APP_BUBBLE_CLICK_MANAGE, WM_APP_BUBBLE_CLOSE_ALL_NOTES, WM_APP_BUBBLE_CLOSE_NOTE,
+    WM_APP_BUBBLE_CONTEXT, WM_APP_BUBBLE_MOVED,
 };
 use crate::win::{create_title_font, create_ui_font, utf16};
 use std::sync::Once;
@@ -505,11 +505,11 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
 
     if st.hovered && !st.dragging {
         let tip_label = if stack_count > 1 {
-            format!("{} (+{} more) · Click to view", top_entry.title, stack_count - 1)
+            format!("{} (+{} more) · Click to browse", top_entry.title, stack_count - 1)
         } else if top_entry.workspace_title.is_empty() {
-            top_entry.title.clone()
+            format!("{} · Click to browse", top_entry.title)
         } else {
-            format!("{} · {}", top_entry.title, top_entry.workspace_title)
+            format!("{} · {} · Click to browse", top_entry.title, top_entry.workspace_title)
         };
         draw_hover_pill(
             mem_dc,
@@ -1298,17 +1298,8 @@ unsafe extern "system" fn bubble_wnd_proc(
                     return 0;
                 }
 
-                if was_dragging {
-                    if st.entries.len() > 1 {
-                        PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_CLICK_MANAGE, 0, 0);
-                    } else if let Some(top) = st.entries.first() {
-                        PostMessageW(
-                            st.tray_hwnd,
-                            WM_APP_BUBBLE_CLICK_NOTE,
-                            0,
-                            Box::into_raw(Box::new(top.item_id.clone())) as isize,
-                        );
-                    }
+                if was_dragging && !st.entries.is_empty() {
+                    PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_CLICK_MANAGE, 0, 0);
                 }
             }
             return 0;

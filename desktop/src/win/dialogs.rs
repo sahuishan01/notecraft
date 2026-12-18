@@ -836,8 +836,8 @@ pub fn prompt_customize_widget(owner: HWND, current_actions: &[String]) -> Optio
     let options = [
         ("new_note", "New Note (Browser)"),
         ("today", "Daily Note (Today Sticky)"),
-        ("sticky_pad", "Sticky Pad Picker"),
-        ("search", "Search Workspace (Browser)"),
+        ("sticky_pad", "Browse Notes & Stickies"),
+        ("search", "Search Notes & Tasks"),
         ("lock_all", "Lock All Workspaces"),
     ];
 

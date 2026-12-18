@@ -12,7 +12,7 @@ use crate::core::sync::{
 };
 use crate::win::autostart::{is_autostart_enabled, set_autostart};
 use crate::win::bubble_panel_win::{
-    create_bubble_panel, update_bubble_panel, BubbleTaskTogglePayload,
+    create_bubble_panel, focus_bubble_panel_search, update_bubble_panel, BubbleTaskTogglePayload,
 };
 use crate::win::bubble_win::{create_bubble_dock, get_work_area, update_bubble_dock, BubbleEntry};
 use crate::win::dialogs::{
@@ -1413,6 +1413,15 @@ unsafe fn prompt_and_install_update(hwnd: HWND, state: &mut TrayState, upd: AppU
     }
 }
 
+unsafe fn open_bubble_panel_focused(hwnd: HWND, state: &mut TrayState) {
+    if state.bubble_panel_hwnd.is_null() {
+        toggle_bubble_panel(hwnd, state);
+    } else if ensure_logged_in(hwnd, state) {
+        focus_bubble_panel_search(state.bubble_panel_hwnd);
+        sync_bubble_dock(hwnd, state);
+    }
+}
+
 unsafe fn toggle_bubble_panel(hwnd: HWND, state: &mut TrayState) {
     if state.bubble_panel_hwnd.is_null() {
         if ensure_logged_in(hwnd, state) {
@@ -1507,20 +1516,8 @@ unsafe extern "system" fn tray_wnd_proc(
                     ACTION_TODAY => {
                         handle_today_action(hwnd, state);
                     }
-                    ACTION_STICKY_PAD => {
-                        handle_sticky_picker(hwnd, state);
-                    }
-                    ACTION_SEARCH => {
-                        let (ws_id, _, _) = state.active_ws_info();
-                        if let Some(ws) = ws_id {
-                            open_url_in_browser(&format!(
-                                "{}/?workspace={}&action=search",
-                                state.server_url(),
-                                ws
-                            ));
-                        } else {
-                            open_url_in_browser(&format!("{}/?action=search", state.server_url()));
-                        }
+                    ACTION_STICKY_PAD | ACTION_SEARCH => {
+                        open_bubble_panel_focused(hwnd, state);
                     }
                     ACTION_LOCK_ALL => {
                         trigger_relock(hwnd, state, None);
@@ -1585,6 +1582,11 @@ unsafe extern "system" fn tray_wnd_proc(
                 let state = &mut *ptr;
                 let item_id = *Box::from_raw(lparam as *mut String);
                 open_note_from_bubble(hwnd, state, &item_id);
+                if !state.bubble_panel_hwnd.is_null() {
+                    close_bubble_panel(state);
+                    sync_bubble_dock(hwnd, state);
+                    trim_working_set();
+                }
             }
             return 0;
         }
@@ -1951,6 +1953,10 @@ unsafe extern "system" fn tray_wnd_proc(
                         state.items.push(created.clone());
                         if open_sticky {
                             open_or_focus_sticky(hwnd, state, &created);
+                            if !state.bubble_panel_hwnd.is_null() {
+                                close_bubble_panel(state);
+                                sync_bubble_dock(hwnd, state);
+                            }
                         }
                     }
                     JobResult::StickyCreated(Err(err), _) => {

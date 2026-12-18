@@ -117,8 +117,8 @@ fn action_meta(key: &str) -> Option<(usize, &'static str, ButtonRole)> {
     match key {
         "new_note" => Some((ACTION_NEW_NOTE, "+ New Note (Web)", ButtonRole::Primary)),
         "today" => Some((ACTION_TODAY, "Daily Note (Today)", ButtonRole::Secondary)),
-        "sticky_pad" => Some((ACTION_STICKY_PAD, "Sticky Pad...", ButtonRole::Secondary)),
-        "search" => Some((ACTION_SEARCH, "Search Notes (Web)", ButtonRole::Secondary)),
+        "sticky_pad" => Some((ACTION_STICKY_PAD, "Browse Notes & Stickies", ButtonRole::Secondary)),
+        "search" => Some((ACTION_SEARCH, "Search Notes & Tasks", ButtonRole::Secondary)),
         "lock_all" => Some((ACTION_LOCK_ALL, "Lock All Workspaces", ButtonRole::Danger)),
         _ => None,
     }

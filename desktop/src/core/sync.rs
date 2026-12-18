@@ -494,6 +494,7 @@ pub struct BubblePanelItem {
     pub workspace_id: String,
     pub title: String,
     pub location_label: String,
+    pub search_text: String,
     pub is_open_window: bool,
     pub is_in_bubble: bool,
     pub is_sticky: bool,
@@ -549,11 +550,17 @@ pub fn build_bubble_panel_items(
         } else {
             item.title.clone()
         };
+        let search_text: String = item
+            .search_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         out.push(BubblePanelItem {
             item_id: item.id.clone(),
             workspace_id: ws_id,
             title,
             location_label,
+            search_text,
             is_open_window,
             is_in_bubble,
             is_sticky,
@@ -585,7 +592,8 @@ pub fn filter_bubble_panel_items(
             };
             let q_ok = q.is_empty()
                 || e.title.to_lowercase().contains(&q)
-                || e.location_label.to_lowercase().contains(&q);
+                || e.location_label.to_lowercase().contains(&q)
+                || e.search_text.to_lowercase().contains(&q);
             ws_ok && q_ok
         })
         .cloned()
@@ -1002,6 +1010,14 @@ mod tests {
         assert!(!panel_all[1].is_active_in_bubble());
         assert_eq!(
             filter_bubble_panel_items(&panel_all, "projects", Some("ws-2")).len(),
+            1
+        );
+        let mut item_with_body = make_item("n-gen", "note", "General Idea", None);
+        item_with_body.search_text = "Quarterly budget target".into();
+        let items_with_body = vec![items[0].clone(), items[1].clone(), item_with_body];
+        let panel_with_body = build_bubble_panel_items(&items_with_body, &locks, &open_ids, &[]);
+        assert_eq!(
+            filter_bubble_panel_items(&panel_with_body, "quarterly budget", None).len(),
             1
         );
         assert!(filter_bubble_panel_items(&panel_all, "missing", None).is_empty());
