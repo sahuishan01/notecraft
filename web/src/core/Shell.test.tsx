@@ -972,10 +972,12 @@ describe('Shell & AuthGate responsive UI', () => {
 
   it('syncs unlocked opened notes to NoteCraftAndroid.syncBubbleContext and handles window.notecraftOpenItem', async () => {
     const syncSpy = vi.fn();
+    const popOutSpy = vi.fn();
     (window as Window).NoteCraftAndroid = {
       openAppSettings: vi.fn(),
       lockApp: vi.fn(),
       syncBubbleContext: syncSpy,
+      popOutBubble: popOutSpy,
     };
 
     const serverItems = [
@@ -1101,6 +1103,9 @@ describe('Shell & AuthGate responsive UI', () => {
       expect(parsed.openedIds).toContain('note-1');
       expect(parsed.openedIds).not.toContain('note-secret');
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pop out note as bubble' }));
+    expect(popOutSpy).toHaveBeenCalledWith('note-1');
 
     delete (window as Window).NoteCraftAndroid;
   });

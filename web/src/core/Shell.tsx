@@ -1365,6 +1365,18 @@ function AuthenticatedShell() {
               </button>
             )}
 
+            {activeItem && isUnlockedItem(activeItem) && getAndroidBridge()?.popOutBubble && (
+              <button
+                type="button"
+                className="nc-icon-btn"
+                aria-label="Pop out note as bubble"
+                title="Pop out note as floating bubble"
+                onClick={() => getAndroidBridge()?.popOutBubble?.(activeItem.id)}
+              >
+                <Icon name="bubble" size={17} />
+              </button>
+            )}
+
             {activeItem && (activeItem.access_role ?? 'owner') === 'owner' && (
               <button
                 type="button"

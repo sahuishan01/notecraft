@@ -4,6 +4,7 @@ import com.notecraft.app.security.LockMode
 import com.notecraft.app.security.LockPolicy
 import com.notecraft.app.security.LockSessionState
 import com.notecraft.app.security.PinVerifyOutcome
+import com.notecraft.app.security.SecurityGuard
 import com.notecraft.app.security.TlsPinVerifier
 import com.notecraft.app.security.VaultConfig
 import com.notecraft.app.shortcuts.ShortcutActions
@@ -254,5 +255,19 @@ class SecurityPolicyTest {
         assertEquals("search", ShortcutActions.sanitizeAction("search"))
         assertEquals(null, ShortcutActions.sanitizeAction("../admin"))
         assertEquals(null, ShortcutActions.sanitizeAction("javascript:alert(1)"))
+    }
+
+    @Test
+    fun biometricCryptoResultRejectsMissingOrUninitializedCipherAndAcceptsSealedGcmProof() {
+        assertFalse(SecurityGuard.verifyCryptoAuthResult(null))
+
+        val uninitCipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        assertFalse(SecurityGuard.verifyCryptoAuthResult(uninitCipher))
+
+        val keyGen = javax.crypto.KeyGenerator.getInstance("AES")
+        keyGen.init(256)
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keyGen.generateKey())
+        assertTrue(SecurityGuard.verifyCryptoAuthResult(cipher))
     }
 }

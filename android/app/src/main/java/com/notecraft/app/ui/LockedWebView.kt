@@ -170,6 +170,8 @@ fun LockedWebView(
     val latestOnOpenSettings by rememberUpdatedState(onOpenSettings)
     val latestOnLockApp by rememberUpdatedState(onLockApp)
     val latestRequireBiometric by rememberUpdatedState(config.requireBiometric)
+    val latestConfig by rememberUpdatedState(config)
+    val latestOnUpdateConfig by rememberUpdatedState(onUpdateConfig)
 
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingAudioPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
@@ -577,8 +579,26 @@ fun LockedWebView(
                                         },
                                         onSyncBubbleContext = { rawJson ->
                                             BubbleContextStore.updateFromWebJson(rawJson)
-                                            if (config.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser) {
+                                            if (latestConfig.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser) {
                                                 BubbleOverlayService.syncRunningService(context, true)
+                                            }
+                                        },
+                                        onPopOutBubble = { rawItemId ->
+                                            val cleanId = rawItemId.trim()
+                                            if (cleanId.isNotEmpty()) {
+                                                BubbleContextStore.recordOpenedNote(cleanId)
+                                            }
+                                            BubbleContextStore.overlayDismissedByUser = false
+                                            if (Settings.canDrawOverlays(context)) {
+                                                if (!latestConfig.floatingBubblesEnabled) {
+                                                    latestOnUpdateConfig(latestConfig.copy(floatingBubblesEnabled = true))
+                                                }
+                                                BubbleOverlayService.expandOverApps(context, cleanId.ifEmpty { null })
+                                            } else {
+                                                if (!latestConfig.inAppBubbleBarEnabled) {
+                                                    latestOnUpdateConfig(latestConfig.copy(inAppBubbleBarEnabled = true))
+                                                }
+                                                BubbleContextStore.requestInAppBubble(cleanId)
                                             }
                                         },
                                     ),
@@ -1035,6 +1055,7 @@ private class NoteCraftAndroidBridge(
     private val onLockApp: () -> Unit,
     private val onReloadPage: () -> Unit,
     private val onSyncBubbleContext: (String) -> Unit,
+    private val onPopOutBubble: (String) -> Unit,
 ) {
     private inline fun runOnTrustedUiThread(crossinline action: () -> Unit) {
         webView.post {
@@ -1061,6 +1082,11 @@ private class NoteCraftAndroidBridge(
     fun syncBubbleContext(rawJson: String) = runOnTrustedUiThread {
         onSyncBubbleContext(rawJson)
     }
+
+    @JavascriptInterface
+    fun popOutBubble(itemId: String) = runOnTrustedUiThread {
+        onPopOutBubble(itemId)
+    }
 }
 
 @Composable
@@ -1074,6 +1100,7 @@ private fun InAppQuickBubbleOverlay(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val bridgeCtx by BubbleContextStore.context.collectAsState()
+    val expandReq by BubbleContextStore.inAppExpandRequest.collectAsState()
     var dismissedInApp by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var offsetX by remember { mutableFloatStateOf(0f) }
@@ -1088,8 +1115,6 @@ private fun InAppQuickBubbleOverlay(
     var isDirty by remember { mutableStateOf(false) }
     var statusLabel by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-
-    if (dismissedInApp) return
 
     fun reloadFromServer() {
         val cookieHeader = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
@@ -1127,11 +1152,25 @@ private fun InAppQuickBubbleOverlay(
         }
     }
 
+    LaunchedEffect(expandReq) {
+        val req = expandReq ?: return@LaunchedEffect
+        dismissedInApp = false
+        expanded = true
+        if (req.first.isNotEmpty()) {
+            selectedId = req.first
+        }
+        isDirty = false
+        BubbleContextStore.clearInAppExpandRequest()
+        reloadFromServer()
+    }
+
     LaunchedEffect(expanded, bridgeCtx.openedNoteIds, bridgeCtx.workspaceId) {
         if (expanded) {
             reloadFromServer()
         }
     }
+
+    if (dismissedInApp) return
 
     Box(
         modifier = modifier.onSizeChanged { sz ->

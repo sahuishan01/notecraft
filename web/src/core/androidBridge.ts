@@ -4,6 +4,7 @@ export interface NoteCraftAndroidBridge {
   reloadPage?: () => void;
   canLock?: () => boolean;
   syncBubbleContext?: (payloadJson: string) => void;
+  popOutBubble?: (itemId: string) => void;
 }
 
 declare global {

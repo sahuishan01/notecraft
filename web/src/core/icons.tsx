@@ -32,6 +32,7 @@ export type IconName =
   | 'tag'
   | 'chevronRight'
   | 'organize'
+  | 'bubble'
   | 'brand';
 
 interface IconProps extends SVGProps<SVGSVGElement> {
@@ -71,6 +72,7 @@ const KNOWN_ICONS: Set<string> = new Set([
   'tag',
   'chevronRight',
   'organize',
+  'bubble',
   'brand',
 ]);
 
@@ -304,6 +306,13 @@ export function Icon({ name, size = 16, ...rest }: IconProps) {
       return (
         <svg {...common}>
           <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4" />
+        </svg>
+      );
+    case 'bubble':
+      return (
+        <svg {...common}>
+          <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.45 0-2.82-.36-4.02-1L3 20.5l1.52-5.1A8.46 8.46 0 0 1 4 11.5a8.5 8.5 0 0 1 17 0Z" />
+          <circle cx="17.5" cy="6.5" r="2.5" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'brand':

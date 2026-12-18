@@ -7,6 +7,9 @@ import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
 import android.view.WindowManager
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -14,8 +17,18 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.notecraft.app.BuildConfig
 import java.io.File
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 object SecurityGuard {
+
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val BIOMETRIC_KEY_ALIAS = "notecraft_biometric_gate_key"
+    private const val AES_GCM_TRANSFORMATION =
+        "${KeyProperties.KEY_ALGORITHM_AES}/${KeyProperties.BLOCK_MODE_GCM}/${KeyProperties.ENCRYPTION_PADDING_NONE}"
 
     fun applyScreenProtection(activity: Activity, enabled: Boolean) {
         if (enabled) {
@@ -51,10 +64,67 @@ object SecurityGuard {
             BiometricManager.Authenticators.BIOMETRIC_STRONG or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
         } else {
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            BiometricManager.Authenticators.BIOMETRIC_STRONG
         }
         return mgr.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun generateBiometricSecretKey(): SecretKey {
+        val builder = KeyGenParameterSpec.Builder(
+            BIOMETRIC_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(
+                0,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setUserAuthenticationValidityDurationSeconds(-1)
+        }
+
+        val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        keyGenerator.init(builder.build())
+        return keyGenerator.generateKey()
+    }
+
+    private fun getOrCreateBiometricSecretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = keyStore.getKey(BIOMETRIC_KEY_ALIAS, null) as? SecretKey
+        return existing ?: generateBiometricSecretKey()
+    }
+
+    private fun initBiometricCipher(): Cipher {
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        return try {
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricSecretKey())
+            cipher
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            keyStore.deleteEntry(BIOMETRIC_KEY_ALIAS)
+            val freshKey = generateBiometricSecretKey()
+            cipher.init(Cipher.ENCRYPT_MODE, freshKey)
+            cipher
+        }
+    }
+
+    internal fun verifyCryptoAuthResult(cipher: Cipher?): Boolean {
+        if (cipher == null) return false
+        return try {
+            val challenge = ByteArray(16)
+            SecureRandom().nextBytes(challenge)
+            val sealed = cipher.doFinal(challenge)
+            sealed != null && sealed.size > challenge.size
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun promptBiometricUnlock(
@@ -67,13 +137,25 @@ object SecurityGuard {
             return
         }
 
+        val cipher = try {
+            initBiometricCipher()
+        } catch (e: Exception) {
+            onError(e.message ?: "Failed to initialize Android KeyStore biometric cipher.")
+            return
+        }
+
         val executor = ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt(
             activity,
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    onSuccess()
+                    val authedCipher = result.cryptoObject?.cipher
+                    if (verifyCryptoAuthResult(authedCipher)) {
+                        onSuccess()
+                    } else {
+                        onError("Hardware biometric cryptographic check failed.")
+                    }
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -92,13 +174,12 @@ object SecurityGuard {
                     BiometricManager.Authenticators.DEVICE_CREDENTIAL,
             )
         } else {
-            infoBuilder.setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL,
-            )
+            infoBuilder
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setNegativeButtonText("Cancel")
         }
 
-        prompt.authenticate(infoBuilder.build())
+        prompt.authenticate(infoBuilder.build(), BiometricPrompt.CryptoObject(cipher))
     }
 
     fun getCurrentBootCount(context: Context): Int = try {

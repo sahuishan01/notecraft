@@ -86,6 +86,11 @@ class BubbleDocCodecTest {
         assertEquals("n-2", ctx.activeNoteId)
         assertEquals(listOf("n-1", "n-2"), ctx.openedNoteIds)
 
+        BubbleContextStore.requestInAppBubble("n-2")
+        assertEquals("n-2", BubbleContextStore.inAppExpandRequest.value?.first)
+        BubbleContextStore.clearInAppExpandRequest()
+        assertNull(BubbleContextStore.inAppExpandRequest.value)
+
         BubbleContextStore.clearSensitiveMemory()
         assertNull(BubbleContextStore.snapshot.value)
         assertTrue(ShortcutActions.ACTION_OPEN == "open")

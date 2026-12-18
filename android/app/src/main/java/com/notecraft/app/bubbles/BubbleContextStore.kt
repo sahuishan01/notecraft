@@ -24,8 +24,14 @@ object BubbleContextStore {
     private val _snapshot = MutableStateFlow<BubbleSnapshot?>(null)
     val snapshot: StateFlow<BubbleSnapshot?> = _snapshot.asStateFlow()
 
+    private val _inAppExpandRequest = MutableStateFlow<Pair<String, Long>?>(null)
+    val inAppExpandRequest: StateFlow<Pair<String, Long>?> = _inAppExpandRequest.asStateFlow()
+
     @Volatile
     var overlayDismissedByUser: Boolean = false
+
+    @Volatile
+    private var expandNonce: Long = 0L
 
     fun updateFromWebJson(rawJson: String) {
         val parsed = try {
@@ -74,7 +80,21 @@ object BubbleContextStore {
         _snapshot.value = snap
     }
 
+    fun requestInAppBubble(noteId: String) {
+        val clean = noteId.trim()
+        if (clean.isNotEmpty()) {
+            recordOpenedNote(clean)
+        }
+        expandNonce += 1L
+        _inAppExpandRequest.value = clean to expandNonce
+    }
+
+    fun clearInAppExpandRequest() {
+        _inAppExpandRequest.value = null
+    }
+
     fun clearSensitiveMemory() {
         _snapshot.value = null
+        _inAppExpandRequest.value = null
     }
 }
