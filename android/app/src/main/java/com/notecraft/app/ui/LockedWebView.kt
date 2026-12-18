@@ -59,11 +59,13 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -115,12 +117,19 @@ import com.notecraft.app.bubbles.BubbleAuthStatus
 import com.notecraft.app.bubbles.BubbleContextStore
 import com.notecraft.app.bubbles.BubbleDocCodec
 import com.notecraft.app.bubbles.BubbleNoteItem
+import com.notecraft.app.bubbles.BubbleOfflineCodec
+import com.notecraft.app.bubbles.BubbleOfflineQueue
 import com.notecraft.app.bubbles.BubbleOverlayService
+import com.notecraft.app.bubbles.BubblePreviewBlock
 import com.notecraft.app.bubbles.BubbleSnapshot
+import com.notecraft.app.bubbles.BubbleTaskEntry
+import com.notecraft.app.bubbles.PendingBubbleOp
+import com.notecraft.app.bubbles.PendingOpKind
 import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import com.notecraft.app.security.PinVerifyOutcome
+import com.notecraft.app.security.SecureVault
 import com.notecraft.app.security.TlsPinVerifier
 import com.notecraft.app.security.VaultConfig
 import com.notecraft.app.shortcuts.ShortcutActions
@@ -129,6 +138,7 @@ import com.notecraft.app.update.AppUpdater
 import com.notecraft.app.update.UpdateInfo
 import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -851,6 +861,7 @@ fun LockedWebView(
             if (!overlayRunning && config.inAppBubbleBarEnabled && checkOutcome is PinVerifyOutcome.Verified && initialPageLoaded) {
                 InAppQuickBubbleOverlay(
                     config = config,
+                    onUpdateConfig = { next -> latestOnUpdateConfig(next) },
                     onJumpToItem = { itemId ->
                         val quoted = JSONObject.quote(itemId)
                         webViewRef?.evaluateJavascript(
@@ -1089,9 +1100,16 @@ private class NoteCraftAndroidBridge(
     }
 }
 
+private enum class InAppBubblePaneMode {
+    EDITOR,
+    PICKER,
+    TASKS,
+}
+
 @Composable
 private fun InAppQuickBubbleOverlay(
     config: VaultConfig,
+    onUpdateConfig: (VaultConfig) -> Unit,
     onJumpToItem: (String) -> Unit,
     onOpenOverApps: (String?) -> Unit,
     modifier: Modifier = Modifier,
@@ -1099,8 +1117,10 @@ private fun InAppQuickBubbleOverlay(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val offlineQueue = remember(context) { BubbleOfflineQueue(SecureVault(context)) }
     val bridgeCtx by BubbleContextStore.context.collectAsState()
     val expandReq by BubbleContextStore.inAppExpandRequest.collectAsState()
+    val closedIds by BubbleContextStore.closedInBubbleIds.collectAsState()
     var dismissedInApp by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var offsetX by remember { mutableFloatStateOf(0f) }
@@ -1111,10 +1131,22 @@ private fun InAppQuickBubbleOverlay(
     var insideCloseZone by remember { mutableStateOf(false) }
     var snap by remember { mutableStateOf<BubbleSnapshot?>(null) }
     var selectedId by remember { mutableStateOf<String?>(null) }
+    var titleText by remember { mutableStateOf("") }
     var editorText by remember { mutableStateOf("") }
     var isDirty by remember { mutableStateOf(false) }
     var statusLabel by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var pendingQueueCount by remember { mutableIntStateOf(offlineQueue.pendingCount()) }
+    var paneMode by remember { mutableStateOf(InAppBubblePaneMode.EDITOR) }
+    var previewMode by remember { mutableStateOf(false) }
+    var pickerQuery by remember { mutableStateOf("") }
+    var pickerFilterAllWs by remember { mutableStateOf(true) }
+    var taskQuery by remember { mutableStateOf("") }
+    var taskShowCompleted by remember { mutableStateOf(false) }
+    var cardWidthDp by remember(config.bubbleCardWidthDp) { mutableFloatStateOf(config.bubbleCardWidthDp.toFloat()) }
+    var cardHeightDp by remember(config.bubbleCardHeightDp) { mutableFloatStateOf(config.bubbleCardHeightDp.toFloat()) }
+    var cardOffsetX by remember { mutableFloatStateOf(Float.NaN) }
+    var cardOffsetY by remember { mutableFloatStateOf(Float.NaN) }
 
     fun reloadFromServer() {
         val cookieHeader = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
@@ -1122,6 +1154,11 @@ private fun InAppQuickBubbleOverlay(
         scope.launch {
             busy = true
             try {
+                if (offlineQueue.pendingCount() > 0 && snap != null) {
+                    withContext(Dispatchers.IO) {
+                        offlineQueue.flushPending(config, cookieHeader, snap)
+                    }
+                }
                 val res = withContext(Dispatchers.IO) {
                     BubbleApiClient.fetchSnapshot(
                         config = config,
@@ -1132,22 +1169,94 @@ private fun InAppQuickBubbleOverlay(
                     )
                 }
                 if (res.status == BubbleAuthStatus.OK) {
-                    snap = res.snapshot
-                    BubbleContextStore.updateSnapshot(res.snapshot)
-                    val target = res.snapshot?.notes?.firstOrNull { it.id == selectedId }
-                        ?: res.snapshot?.notes?.firstOrNull()
+                    var loadedSnap = res.snapshot
+                    if (loadedSnap != null && offlineQueue.pendingCount() > 0) {
+                        val flush = withContext(Dispatchers.IO) {
+                            offlineQueue.flushPending(config, cookieHeader, loadedSnap)
+                        }
+                        loadedSnap = offlineQueue.applyPendingToSnapshot(loadedSnap)
+                        statusLabel = when {
+                            flush.syncedCount > 0 && flush.remainingCount == 0 -> "Synced ${flush.syncedCount} queued"
+                            flush.remainingCount > 0 -> "Queued (${flush.remainingCount})"
+                            else -> null
+                        }
+                    } else {
+                        statusLabel = null
+                    }
+                    pendingQueueCount = offlineQueue.pendingCount()
+                    snap = loadedSnap
+                    BubbleContextStore.updateSnapshot(loadedSnap)
+                    val openList = loadedSnap?.let {
+                        BubbleDocCodec.selectOpenBubbleNotes(
+                            it,
+                            bridgeCtx.openedNoteIds,
+                            BubbleContextStore.closedInBubbleIds.value,
+                        )
+                    }.orEmpty()
+                    val target = openList.firstOrNull { it.id == selectedId } ?: openList.firstOrNull()
                     if (target != null && !isDirty) {
                         selectedId = target.id
+                        titleText = target.title
                         editorText = target.plainText
+                    } else if (target == null && !isDirty) {
+                        selectedId = null
+                        titleText = ""
+                        editorText = ""
                     }
-                    statusLabel = null
                 } else {
                     statusLabel = "Sign in to sync bubbles"
                 }
             } catch (e: Exception) {
-                statusLabel = e.message ?: "Bubble sync failed"
+                pendingQueueCount = offlineQueue.pendingCount()
+                statusLabel = if (BubbleOfflineCodec.isConnectivityError(e) && pendingQueueCount > 0) {
+                    "Offline · $pendingQueueCount queued"
+                } else {
+                    e.message ?: "Bubble sync failed"
+                }
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    fun persistCurrentNote(note: BubbleNoteItem, newTitle: String, newBody: String, silent: Boolean) {
+        if (note.richReadOnly) return
+        val cleanTitle = newTitle.trim().ifEmpty { note.title }
+        val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
+        scope.launch {
+            if (!silent) busy = true
+            statusLabel = if (silent) "Auto-saving..." else "Saving..."
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    BubbleApiClient.savePlainNote(config, cookie, note, newBody, newTitle = cleanTitle)
+                }
+                isDirty = false
+                snap = snap?.let { cur ->
+                    cur.copy(
+                        notes = cur.notes.map { if (it.id == updated.id) updated else it },
+                        allNotes = cur.allNotes.map { if (it.id == updated.id) updated else it },
+                    )
+                }
+                statusLabel = "Saved"
+            } catch (e: Exception) {
+                if (BubbleOfflineCodec.isConnectivityError(e)) {
+                    pendingQueueCount = offlineQueue.enqueue(
+                        PendingBubbleOp(
+                            kind = PendingOpKind.SAVE_NOTE,
+                            itemId = note.id,
+                            title = cleanTitle,
+                            plainText = newBody,
+                            sticky = note.isSticky,
+                        ),
+                    )
+                    isDirty = false
+                    snap = snap?.let { offlineQueue.applyPendingToSnapshot(it) }
+                    statusLabel = "Saved offline · $pendingQueueCount queued"
+                } else {
+                    statusLabel = e.message ?: "Save failed"
+                }
+            } finally {
+                if (!silent) busy = false
             }
         }
     }
@@ -1156,6 +1265,7 @@ private fun InAppQuickBubbleOverlay(
         val req = expandReq ?: return@LaunchedEffect
         dismissedInApp = false
         expanded = true
+        paneMode = InAppBubblePaneMode.EDITOR
         if (req.first.isNotEmpty()) {
             selectedId = req.first
         }
@@ -1172,6 +1282,22 @@ private fun InAppQuickBubbleOverlay(
 
     if (dismissedInApp) return
 
+    val openTabs = remember(snap, bridgeCtx.openedNoteIds, closedIds) {
+        snap?.let { BubbleDocCodec.selectOpenBubbleNotes(it, bridgeCtx.openedNoteIds, closedIds) }.orEmpty()
+    }
+    val activeNote: BubbleNoteItem? = remember(openTabs, selectedId) {
+        openTabs.firstOrNull { it.id == selectedId } ?: openTabs.firstOrNull()
+    }
+
+    LaunchedEffect(isDirty, editorText, titleText, activeNote?.id) {
+        val noteSnapshot = activeNote ?: return@LaunchedEffect
+        if (!isDirty || noteSnapshot.richReadOnly) return@LaunchedEffect
+        delay(1500L)
+        if (isDirty) {
+            persistCurrentNote(noteSnapshot, titleText, editorText, silent = true)
+        }
+    }
+
     Box(
         modifier = modifier.onSizeChanged { sz ->
             containerW = sz.width
@@ -1179,9 +1305,10 @@ private fun InAppQuickBubbleOverlay(
         },
     ) {
         if (!expanded) {
-            val activeNote = snap?.notes?.firstOrNull { it.id == (selectedId ?: bridgeCtx.activeNoteId) }
-            val mono = activeNote?.let { BubbleDocCodec.monogram(it.title) } ?: "N"
-            val count = bridgeCtx.openedNoteIds.size.coerceAtLeast(snap?.notes?.size ?: 0)
+            val dockLeft = config.bubbleDockEdge == "left"
+            val collapsedNote = activeNote ?: openTabs.firstOrNull()
+            val mono = collapsedNote?.let { BubbleDocCodec.monogram(it.title) } ?: "N"
+            val count = openTabs.size
             val bubbleSizePx = with(density) { 58.dp.toPx() }
             val dropTargetCenterYOffset = with(density) { 64.dp.toPx() }
             val dropRadiusPx = with(density) { 72.dp.toPx() }
@@ -1240,11 +1367,11 @@ private fun InAppQuickBubbleOverlay(
 
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
+                    .align(if (dockLeft) Alignment.CenterStart else Alignment.CenterEnd)
                     .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-                    .padding(end = 6.dp)
+                    .padding(horizontal = 6.dp)
                     .size(58.dp)
-                    .pointerInput(containerW, containerH) {
+                    .pointerInput(containerW, containerH, dockLeft) {
                         detectDragGestures(
                             onDragStart = {
                                 isDragging = true
@@ -1252,12 +1379,18 @@ private fun InAppQuickBubbleOverlay(
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                val maxLeft = -(containerW - bubbleSizePx).coerceAtLeast(0f)
+                                val maxSpan = (containerW - bubbleSizePx).coerceAtLeast(0f)
+                                val minX = if (dockLeft) 0f else -maxSpan
+                                val maxXEdge = if (dockLeft) maxSpan else 0f
                                 val halfH = ((containerH - bubbleSizePx) / 2f).coerceAtLeast(100f)
-                                offsetX = (offsetX + dragAmount.x).coerceIn(maxLeft, 0f)
+                                offsetX = (offsetX + dragAmount.x).coerceIn(minX, maxXEdge)
                                 offsetY = (offsetY + dragAmount.y).coerceIn(-halfH, halfH)
                                 if (containerW > 0 && containerH > 0) {
-                                    val bx = containerW - bubbleSizePx / 2f + offsetX
+                                    val bx = if (dockLeft) {
+                                        bubbleSizePx / 2f + offsetX
+                                    } else {
+                                        containerW - bubbleSizePx / 2f + offsetX
+                                    }
                                     val by = containerH / 2f + offsetY
                                     val tx = containerW / 2f
                                     val ty = containerH - dropTargetCenterYOffset
@@ -1266,11 +1399,20 @@ private fun InAppQuickBubbleOverlay(
                             },
                             onDragEnd = {
                                 val shouldClose = insideCloseZone
+                                val bx = if (dockLeft) {
+                                    bubbleSizePx / 2f + offsetX
+                                } else {
+                                    containerW - bubbleSizePx / 2f + offsetX
+                                }
                                 isDragging = false
                                 insideCloseZone = false
                                 if (shouldClose) {
                                     dismissedInApp = true
                                 } else {
+                                    val nextEdge = if (containerW > 0 && bx < containerW / 2f) "left" else "right"
+                                    if (nextEdge != config.bubbleDockEdge) {
+                                        onUpdateConfig(config.copy(bubbleDockEdge = nextEdge))
+                                    }
                                     offsetX = 0f
                                 }
                             },
@@ -1301,23 +1443,6 @@ private fun InAppQuickBubbleOverlay(
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF352322))
-                        .border(1.dp, Color(0xFFDC8A82), CircleShape)
-                        .clickable { dismissedInApp = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "✕",
-                        color = Color(0xFFDC8A82),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
                 if (count > 0) {
                     Box(
                         modifier = Modifier
@@ -1339,25 +1464,39 @@ private fun InAppQuickBubbleOverlay(
             }
         }
 
+        val containerWDp = with(density) { containerW.toDp().value }.takeIf { containerW > 0 } ?: 380f
+        val containerHDp = with(density) { containerH.toDp().value }.takeIf { containerH > 0 } ?: 680f
+        val maxCardWDp = (containerWDp - 16f).coerceAtLeast(260f)
+        val maxCardHDp = (containerHDp - 24f).coerceAtLeast(280f)
+        val effectiveWDp = cardWidthDp.coerceIn(260f, maxCardWDp)
+        val effectiveHDp = cardHeightDp.coerceIn(260f, maxCardHDp)
+        val effectiveWPx = with(density) { effectiveWDp.dp.toPx() }
+        val effectiveHPx = with(density) { effectiveHDp.dp.toPx() }
+        val maxX = (containerW - effectiveWPx).coerceAtLeast(0f)
+        val maxY = (containerH - effectiveHPx).coerceAtLeast(0f)
+        val clampedCardX = (if (cardOffsetX.isNaN()) maxX / 2f else cardOffsetX).coerceIn(0f, maxX)
+        val clampedCardY = (if (cardOffsetY.isNaN()) (maxY * 0.16f) else cardOffsetY).coerceIn(0f, maxY)
+
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn() + scaleIn(initialScale = 0.92f),
             exit = fadeOut() + scaleOut(targetScale = 0.92f),
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(horizontal = 12.dp, vertical = 16.dp),
+                .align(Alignment.TopStart)
+                .offset { IntOffset(clampedCardX.roundToInt(), clampedCardY.roundToInt()) },
         ) {
-            val activeNote: BubbleNoteItem? = snap?.notes?.firstOrNull { it.id == selectedId }
-                ?: snap?.notes?.firstOrNull()
             val activeWsId = bridgeCtx.workspaceId ?: snap?.activeWorkspaceId
             val activeWsTitle = snap?.workspaces?.firstOrNull { it.id == activeWsId }?.title
                 ?: bridgeCtx.workspaceTitle
                 ?: "Workspace"
+            val openTaskCount = remember(snap) {
+                snap?.let { BubbleDocCodec.extractTasksFromSnapshot(it).count { t -> !t.checked } } ?: 0
+            }
 
             Column(
                 modifier = Modifier
-                    .widthIn(max = 340.dp)
-                    .fillMaxWidth()
+                    .width(effectiveWDp.dp)
+                    .height(effectiveHDp.dp)
                     .shadow(14.dp, RoundedCornerShape(16.dp))
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xFF1D211F))
@@ -1370,12 +1509,26 @@ private fun InAppQuickBubbleOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .pointerInput(containerW, containerH, effectiveWPx, effectiveHPx) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    val baseX = if (cardOffsetX.isNaN()) maxX / 2f else cardOffsetX
+                                    val baseY = if (cardOffsetY.isNaN()) (maxY * 0.16f) else cardOffsetY
+                                    cardOffsetX = (baseX + dragAmount.x).coerceIn(0f, maxX)
+                                    cardOffsetY = (baseY + dragAmount.y).coerceIn(0f, maxY)
+                                }
+                            },
+                    ) {
                         Text(
-                            text = "Sticky & Note Bubbles",
+                            text = "≡ NoteCraft Bubbles",
                             color = Color(0xFFE8E6DF),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = activeWsTitle,
@@ -1385,47 +1538,106 @@ private fun InAppQuickBubbleOverlay(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(
-                            enabled = !busy && activeWsId != null,
-                            onClick = {
-                                val wsId = activeWsId ?: return@TextButton
-                                val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
-                                scope.launch {
-                                    busy = true
-                                    try {
-                                        val created = withContext(Dispatchers.IO) {
-                                            BubbleApiClient.createStickyInWorkspace(
-                                                config,
-                                                cookie,
-                                                wsId,
-                                                "Quick Sticky",
-                                                "",
-                                            )
-                                        }
-                                        selectedId = created.id
-                                        isDirty = false
-                                        editorText = ""
-                                        BubbleContextStore.recordOpenedNote(created.id)
-                                        reloadFromServer()
-                                    } catch (e: Exception) {
-                                        statusLabel = e.message ?: "Create failed"
-                                    } finally {
-                                        busy = false
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (paneMode == InAppBubblePaneMode.PICKER) Color(0xFF84AC97) else Color(0xFF2D3330))
+                                .clickable {
+                                    paneMode = if (paneMode == InAppBubblePaneMode.PICKER) {
+                                        InAppBubblePaneMode.EDITOR
+                                    } else {
+                                        InAppBubblePaneMode.PICKER
                                     }
                                 }
-                            },
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
                         ) {
-                            Text("+ Sticky", color = Color(0xFF84AC97), fontSize = 12.sp)
+                            Text(
+                                text = if (paneMode == InAppBubblePaneMode.PICKER) "Editor" else "Open",
+                                color = if (paneMode == InAppBubblePaneMode.PICKER) Color(0xFF16201B) else Color(0xFF84AC97),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
-                        TextButton(onClick = { expanded = false }) {
-                            Text("●", color = Color(0xFFA3ABA4), fontSize = 14.sp)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (paneMode == InAppBubblePaneMode.TASKS) Color(0xFF84AC97) else Color(0xFF2D3330))
+                                .clickable {
+                                    paneMode = if (paneMode == InAppBubblePaneMode.TASKS) {
+                                        InAppBubblePaneMode.EDITOR
+                                    } else {
+                                        InAppBubblePaneMode.TASKS
+                                    }
+                                }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = if (openTaskCount > 0) "Tasks ($openTaskCount)" else "Tasks",
+                                color = if (paneMode == InAppBubblePaneMode.TASKS) Color(0xFF16201B) else Color(0xFF84AC97),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
-                        TextButton(onClick = {
-                            expanded = false
-                            dismissedInApp = true
-                        }) {
-                            Text("✕", color = Color(0xFFDC8A82), fontSize = 14.sp)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (!busy && activeWsId != null) Color(0xFF84AC97) else Color(0xFF2D3330))
+                                .clickable(enabled = !busy && activeWsId != null) {
+                                    val wsId = activeWsId ?: return@clickable
+                                    val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
+                                    scope.launch {
+                                        busy = true
+                                        try {
+                                            val created = withContext(Dispatchers.IO) {
+                                                BubbleApiClient.createStickyInWorkspace(
+                                                    config,
+                                                    cookie,
+                                                    wsId,
+                                                    "Quick Sticky",
+                                                    "",
+                                                )
+                                            }
+                                            selectedId = created.id
+                                            paneMode = InAppBubblePaneMode.EDITOR
+                                            previewMode = false
+                                            isDirty = false
+                                            titleText = created.title
+                                            editorText = ""
+                                            BubbleContextStore.openNoteInBubble(created.id)
+                                            reloadFromServer()
+                                        } catch (e: Exception) {
+                                            statusLabel = e.message ?: "Create failed"
+                                        } finally {
+                                            busy = false
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = "+ Sticky",
+                                color = Color(0xFF16201B),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color(0xFF2D3330))
+                                .clickable {
+                                    if (isDirty && activeNote != null) {
+                                        persistCurrentNote(activeNote, titleText, editorText, silent = true)
+                                    }
+                                    expanded = false
+                                }
+                                .padding(horizontal = 7.dp, vertical = 5.dp),
+                        ) {
+                            Text("●", color = Color(0xFF84AC97), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1438,7 +1650,7 @@ private fun InAppQuickBubbleOverlay(
                             .background(Color(0xFF242926))
                             .border(1.dp, Color(0xFF38403C), RoundedCornerShape(10.dp))
                             .clickable { onOpenOverApps(activeNote?.id) }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1457,10 +1669,9 @@ private fun InAppQuickBubbleOverlay(
                     }
                 }
 
-                val noteList = snap?.notes.orEmpty()
-                if (noteList.isEmpty()) {
+                if (openTabs.isEmpty()) {
                     Text(
-                        text = statusLabel ?: if (busy) "Loading notes..." else "Open a note or tap + Sticky",
+                        text = statusLabel ?: if (busy) "Loading notes..." else "No open notes — tap Open, Tasks, or + Sticky",
                         color = Color(0xFFA3ABA4),
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -1471,9 +1682,10 @@ private fun InAppQuickBubbleOverlay(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        noteList.forEach { item ->
-                            val isSel = item.id == activeNote?.id
-                            Box(
+                        openTabs.forEach { item ->
+                            val isSel = item.id == activeNote?.id && paneMode == InAppBubblePaneMode.EDITOR
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (isSel) Color(0xFF84AC97) else Color(0xFF2D3330))
@@ -1482,72 +1694,665 @@ private fun InAppQuickBubbleOverlay(
                                         if (isSel) Color(0xFF84AC97) else Color(0xFF38403C),
                                         RoundedCornerShape(14.dp),
                                     )
-                                    .clickable {
-                                        selectedId = item.id
-                                        isDirty = false
-                                        editorText = item.plainText
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                             ) {
-                                val prefix = if (item.isSticky) "● " else ""
+                                val prefix = if (item.isSticky) "★ " else ""
                                 Text(
-                                    text = "$prefix${item.title.take(18)}",
+                                    text = "$prefix${item.title.take(16)}",
                                     color = if (isSel) Color(0xFF16201B) else Color(0xFFE8E6DF),
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
+                                    modifier = Modifier.clickable {
+                                        if (isDirty && activeNote != null && activeNote.id != item.id) {
+                                            persistCurrentNote(activeNote, titleText, editorText, silent = true)
+                                        }
+                                        selectedId = item.id
+                                        paneMode = InAppBubblePaneMode.EDITOR
+                                        previewMode = !item.richReadOnly && item.plainText.isNotBlank()
+                                        isDirty = false
+                                        titleText = item.title
+                                        editorText = item.plainText
+                                    },
+                                )
+                                Text(
+                                    text = "×",
+                                    color = if (isSel) Color(0xFF16201B) else Color(0xFFDC8A82),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clickable {
+                                            BubbleContextStore.closeNoteInBubble(item.id)
+                                            if (selectedId == item.id) {
+                                                val remaining = openTabs.filterNot { it.id == item.id }
+                                                val next = remaining.firstOrNull()
+                                                selectedId = next?.id
+                                                isDirty = false
+                                                titleText = next?.title ?: ""
+                                                editorText = next?.plainText ?: ""
+                                            }
+                                        }
+                                        .padding(start = 6.dp, end = 2.dp),
                                 )
                             }
                         }
                     }
                 }
 
-                if (activeNote != null) {
-                    Text(
-                        text = "${activeNote.title} · ${activeNote.workspaceTitle}",
-                        color = Color(0xFFE8E6DF),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    OutlinedTextField(
-                        value = editorText,
-                        onValueChange = {
-                            editorText = it
-                            isDirty = true
-                        },
-                        enabled = !activeNote.richReadOnly && !busy,
-                        minLines = 3,
-                        maxLines = 6,
-                        placeholder = {
-                            Text(
-                                if (activeNote.richReadOnly) {
-                                    "Rich blocks inside — tap Open Note"
-                                } else {
-                                    "Quick sticky text..."
+                if (paneMode == InAppBubblePaneMode.PICKER) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = pickerQuery,
+                                onValueChange = { pickerQuery = it },
+                                singleLine = true,
+                                placeholder = {
+                                    Text("Search notes, stickies, folders...", color = Color(0xFFA3ABA4), fontSize = 11.sp)
                                 },
-                                color = Color(0xFFA3ABA4),
-                                fontSize = 12.sp,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color(0xFFE8E6DF),
+                                    unfocusedTextColor = Color(0xFFE8E6DF),
+                                    focusedContainerColor = Color(0xFF191D1B),
+                                    unfocusedContainerColor = Color(0xFF191D1B),
+                                    focusedBorderColor = Color(0xFF84AC97),
+                                    unfocusedBorderColor = Color(0xFF38403C),
+                                    cursorColor = Color(0xFF84AC97),
+                                ),
+                                modifier = Modifier.weight(1f),
                             )
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color(0xFFE8E6DF),
-                            unfocusedTextColor = Color(0xFFE8E6DF),
-                            focusedContainerColor = Color(0xFF191D1B),
-                            unfocusedContainerColor = Color(0xFF191D1B),
-                            focusedBorderColor = Color(0xFF84AC97),
-                            unfocusedBorderColor = Color(0xFF38403C),
-                            cursorColor = Color(0xFF84AC97),
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF242926))
+                                    .border(1.dp, Color(0xFF38403C), RoundedCornerShape(8.dp))
+                                    .clickable { pickerFilterAllWs = !pickerFilterAllWs }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = if (pickerFilterAllWs) "All WS" else "Active WS",
+                                    color = Color(0xFF84AC97),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
+                        val q = pickerQuery.trim().lowercase()
+                        val openIdSet = remember(openTabs) { openTabs.map { it.id }.toSet() }
+                        val filtered = remember(snap, q, pickerFilterAllWs, activeWsId) {
+                            snap?.allNotes.orEmpty().filter { item ->
+                                (pickerFilterAllWs || activeWsId == null || item.workspaceId == activeWsId) &&
+                                    (q.isEmpty() ||
+                                        item.title.lowercase().contains(q) ||
+                                        item.workspaceTitle.lowercase().contains(q) ||
+                                        item.folderPath.lowercase().contains(q))
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (filtered.isEmpty()) {
+                                Text(
+                                    text = if (q.isEmpty()) "No unlocked notes found." else "No matching notes.",
+                                    color = Color(0xFFA3ABA4),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(4.dp),
+                                )
+                            } else {
+                                filtered.forEach { item ->
+                                    val isOpen = item.id in openIdSet
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF242926))
+                                            .border(
+                                                1.dp,
+                                                if (isOpen) Color(0xFF84AC97) else Color(0xFF38403C),
+                                                RoundedCornerShape(10.dp),
+                                            )
+                                            .clickable {
+                                                BubbleContextStore.openNoteInBubble(item.id)
+                                                selectedId = item.id
+                                                titleText = item.title
+                                                editorText = item.plainText
+                                                isDirty = false
+                                                previewMode = !item.richReadOnly && item.plainText.isNotBlank()
+                                                paneMode = InAppBubblePaneMode.EDITOR
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val star = if (item.isSticky) "★ " else ""
+                                            Text(
+                                                text = "$star${item.title}",
+                                                color = Color(0xFFE8E6DF),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val loc = buildString {
+                                                append(item.workspaceTitle)
+                                                if (item.folderPath.isNotEmpty()) append(" / ${item.folderPath}")
+                                                if (isOpen) append(" · Open")
+                                            }
+                                            Text(
+                                                text = loc,
+                                                color = Color(0xFFA3ABA4),
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(if (isOpen) Color(0xFF352322) else Color(0xFF84AC97))
+                                                .clickable {
+                                                    if (isOpen) {
+                                                        BubbleContextStore.closeNoteInBubble(item.id)
+                                                        if (selectedId == item.id) {
+                                                            val next = openTabs.firstOrNull { it.id != item.id }
+                                                            selectedId = next?.id
+                                                            titleText = next?.title ?: ""
+                                                            editorText = next?.plainText ?: ""
+                                                            isDirty = false
+                                                        }
+                                                    } else {
+                                                        BubbleContextStore.openNoteInBubble(item.id)
+                                                        selectedId = item.id
+                                                        titleText = item.title
+                                                        editorText = item.plainText
+                                                        isDirty = false
+                                                        previewMode = !item.richReadOnly && item.plainText.isNotBlank()
+                                                        paneMode = InAppBubblePaneMode.EDITOR
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                text = if (isOpen) "Close" else "Open",
+                                                color = if (isOpen) Color(0xFFDC8A82) else Color(0xFF16201B),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (paneMode == InAppBubblePaneMode.TASKS) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = taskQuery,
+                                onValueChange = { taskQuery = it },
+                                singleLine = true,
+                                placeholder = {
+                                    Text("Filter tasks across unlocked notes...", color = Color(0xFFA3ABA4), fontSize = 11.sp)
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color(0xFFE8E6DF),
+                                    unfocusedTextColor = Color(0xFFE8E6DF),
+                                    focusedContainerColor = Color(0xFF191D1B),
+                                    unfocusedContainerColor = Color(0xFF191D1B),
+                                    focusedBorderColor = Color(0xFF84AC97),
+                                    unfocusedBorderColor = Color(0xFF38403C),
+                                    cursorColor = Color(0xFF84AC97),
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF242926))
+                                    .border(1.dp, Color(0xFF38403C), RoundedCornerShape(8.dp))
+                                    .clickable { taskShowCompleted = !taskShowCompleted }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                            ) {
+                                Text(
+                                    text = if (taskShowCompleted) "All" else "Open",
+                                    color = Color(0xFF84AC97),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
+                        val q = taskQuery.trim().lowercase()
+                        val filteredTasks = remember(snap, q, taskShowCompleted) {
+                            snap?.let { BubbleDocCodec.extractTasksFromSnapshot(it) }.orEmpty().filter { task ->
+                                (taskShowCompleted || !task.checked) &&
+                                    (q.isEmpty() ||
+                                        task.text.lowercase().contains(q) ||
+                                        task.noteTitle.lowercase().contains(q) ||
+                                        task.workspaceTitle.lowercase().contains(q))
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (filteredTasks.isEmpty()) {
+                                Text(
+                                    text = if (q.isEmpty()) "No tasks in unlocked notes." else "No matching tasks.",
+                                    color = Color(0xFFA3ABA4),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(4.dp),
+                                )
+                            } else {
+                                filteredTasks.forEach { task ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF242926))
+                                            .border(1.dp, Color(0xFF38403C), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (task.checked) Color(0xFF2D3330) else Color(0xFF84AC97))
+                                                .clickable {
+                                                    val targetNote = snap?.allNotes?.firstOrNull { it.id == task.itemId } ?: return@clickable
+                                                    val nextChecked = !task.checked
+                                                    val toggledDoc = BubbleDocCodec.toggleTaskInContentJson(
+                                                        targetNote.rawContentJson,
+                                                        task.taskIndex,
+                                                        nextChecked,
+                                                    ) ?: return@clickable
+                                                    val (nextPlain, _) = BubbleDocCodec.extractEditablePlainText(toggledDoc)
+                                                    val updatedNote = targetNote.copy(
+                                                        rawContentJson = toggledDoc,
+                                                        plainText = if (!targetNote.richReadOnly) nextPlain else targetNote.plainText,
+                                                    )
+                                                    snap = snap?.let { cur ->
+                                                        cur.copy(
+                                                            notes = cur.notes.map { if (it.id == updatedNote.id) updatedNote else it },
+                                                            allNotes = cur.allNotes.map { if (it.id == updatedNote.id) updatedNote else it },
+                                                        )
+                                                    }
+                                                    if (selectedId == updatedNote.id && !isDirty) {
+                                                        editorText = nextPlain
+                                                    }
+                                                    val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
+                                                    scope.launch {
+                                                        try {
+                                                            withContext(Dispatchers.IO) {
+                                                                BubbleApiClient.patchContentJson(config, cookie, updatedNote.id, toggledDoc)
+                                                            }
+                                                            statusLabel = "Task updated"
+                                                        } catch (e: Exception) {
+                                                            if (BubbleOfflineCodec.isConnectivityError(e)) {
+                                                                pendingQueueCount = offlineQueue.enqueue(
+                                                                    PendingBubbleOp(
+                                                                        kind = PendingOpKind.TOGGLE_TASK,
+                                                                        itemId = updatedNote.id,
+                                                                        taskIndex = task.taskIndex,
+                                                                        checked = nextChecked,
+                                                                    ),
+                                                                )
+                                                                statusLabel = "Saved offline · $pendingQueueCount queued"
+                                                            } else {
+                                                                statusLabel = e.message ?: "Task update failed"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                text = if (task.checked) "☑" else "☐",
+                                                color = if (task.checked) Color(0xFF84AC97) else Color(0xFF16201B),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    snap?.allNotes?.firstOrNull { it.id == task.itemId }?.let { note ->
+                                                        BubbleContextStore.openNoteInBubble(note.id)
+                                                        selectedId = note.id
+                                                        titleText = note.title
+                                                        editorText = note.plainText
+                                                        isDirty = false
+                                                        previewMode = !note.richReadOnly && note.plainText.isNotBlank()
+                                                        paneMode = InAppBubblePaneMode.EDITOR
+                                                    }
+                                                },
+                                        ) {
+                                            Text(
+                                                text = task.text,
+                                                color = if (task.checked) Color(0xFFA3ABA4) else Color(0xFFE8E6DF),
+                                                fontSize = 12.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${task.noteTitle} · ${task.workspaceTitle}",
+                                                color = Color(0xFF84AC97),
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (activeNote != null) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = titleText,
+                                onValueChange = {
+                                    titleText = it
+                                    isDirty = true
+                                },
+                                enabled = !activeNote.richReadOnly && !busy,
+                                singleLine = true,
+                                placeholder = { Text("Note title", color = Color(0xFFA3ABA4), fontSize = 11.sp) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color(0xFFE8E6DF),
+                                    unfocusedTextColor = Color(0xFFE8E6DF),
+                                    focusedContainerColor = Color(0xFF242926),
+                                    unfocusedContainerColor = Color(0xFF242926),
+                                    focusedBorderColor = Color(0xFF84AC97),
+                                    unfocusedBorderColor = Color(0xFF38403C),
+                                    cursorColor = Color(0xFF84AC97),
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (activeNote.isSticky) Color(0xFF84AC97) else Color(0xFF2D3330))
+                                    .clickable {
+                                        val nextSticky = !activeNote.isSticky
+                                        snap = snap?.let { cur ->
+                                            val updated = activeNote.copy(isSticky = nextSticky)
+                                            cur.copy(
+                                                notes = cur.notes.map { if (it.id == updated.id) updated else it },
+                                                allNotes = cur.allNotes.map { if (it.id == updated.id) updated else it },
+                                            )
+                                        }
+                                        val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
+                                        scope.launch {
+                                            try {
+                                                withContext(Dispatchers.IO) {
+                                                    BubbleApiClient.setNoteSticky(config, cookie, activeNote, nextSticky)
+                                                }
+                                                statusLabel = if (nextSticky) "Pinned as Sticky" else "Unpinned"
+                                            } catch (e: Exception) {
+                                                if (BubbleOfflineCodec.isConnectivityError(e)) {
+                                                    pendingQueueCount = offlineQueue.enqueue(
+                                                        PendingBubbleOp(
+                                                            kind = PendingOpKind.SET_STICKY,
+                                                            itemId = activeNote.id,
+                                                            sticky = nextSticky,
+                                                        ),
+                                                    )
+                                                    statusLabel = "Pin queued ($pendingQueueCount)"
+                                                } else {
+                                                    statusLabel = e.message ?: "Pin update failed"
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    text = if (activeNote.isSticky) "★" else "☆",
+                                    color = if (activeNote.isSticky) Color(0xFF16201B) else Color(0xFFA3ABA4),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            if (!activeNote.richReadOnly) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(Color(0xFF2D3330))
+                                        .clickable { previewMode = !previewMode }
+                                        .padding(horizontal = 8.dp, vertical = 9.dp),
+                                ) {
+                                    Text(
+                                        text = if (previewMode) "Edit" else "View",
+                                        color = Color(0xFF84AC97),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (activeNote.richReadOnly || previewMode) {
+                            val blocks = remember(editorText) { BubbleDocCodec.parseSafePreviewBlocks(editorText) }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF191D1B))
+                                    .border(1.dp, Color(0xFF38403C), RoundedCornerShape(10.dp))
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (blocks.isEmpty()) {
+                                    Text(
+                                        text = "Empty note — tap Edit to write",
+                                        color = Color(0xFFA3ABA4),
+                                        fontSize = 12.sp,
+                                    )
+                                } else {
+                                    blocks.forEach { block ->
+                                        when (block) {
+                                            is BubblePreviewBlock.Heading -> Text(
+                                                text = block.text,
+                                                color = if (block.level == 1) Color(0xFF84AC97) else Color(0xFFE8E6DF),
+                                                fontSize = when (block.level) {
+                                                    1 -> 16.sp
+                                                    2 -> 14.sp
+                                                    else -> 13.sp
+                                                },
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            is BubblePreviewBlock.TaskItem -> Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Color(0xFF242926))
+                                                    .border(1.dp, Color(0xFF38403C), RoundedCornerShape(7.dp))
+                                                    .clickable(enabled = !activeNote.richReadOnly) {
+                                                        val toggled = BubbleDocCodec.toggleTaskLine(editorText, block.taskIndex)
+                                                        if (toggled != editorText) {
+                                                            editorText = toggled
+                                                            isDirty = true
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (block.checked) "☑" else "☐",
+                                                    color = if (block.checked) Color(0xFF84AC97) else Color(0xFFE8E6DF),
+                                                    fontSize = 13.sp,
+                                                )
+                                                Text(
+                                                    text = block.text,
+                                                    color = if (block.checked) Color(0xFFA3ABA4) else Color(0xFFE8E6DF),
+                                                    fontSize = 12.sp,
+                                                )
+                                            }
+                                            is BubblePreviewBlock.CodeBlock -> Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(Color(0xFF151917))
+                                                    .border(1.dp, Color(0xFF38403C), RoundedCornerShape(7.dp))
+                                                    .padding(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (block.lang.isNotEmpty()) "${block.lang} · read-only" else "code · read-only",
+                                                    color = Color(0xFF84AC97),
+                                                    fontSize = 10.sp,
+                                                )
+                                                Text(
+                                                    text = block.code,
+                                                    color = Color(0xFFE8E6DF),
+                                                    fontSize = 11.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                )
+                                            }
+                                            is BubblePreviewBlock.Quote -> Text(
+                                                text = "▎ ${block.text}",
+                                                color = Color(0xFFA3ABA4),
+                                                fontSize = 12.sp,
+                                            )
+                                            is BubblePreviewBlock.BulletItem -> Text(
+                                                text = "•  ${block.text}",
+                                                color = Color(0xFFE8E6DF),
+                                                fontSize = 12.sp,
+                                            )
+                                            is BubblePreviewBlock.OrderedItem -> Text(
+                                                text = "${block.marker}  ${block.text}",
+                                                color = Color(0xFFE8E6DF),
+                                                fontSize = 12.sp,
+                                            )
+                                            is BubblePreviewBlock.Divider -> Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(1.dp)
+                                                    .background(Color(0xFF38403C)),
+                                            )
+                                            is BubblePreviewBlock.Paragraph -> Text(
+                                                text = block.text,
+                                                color = Color(0xFFE8E6DF),
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = editorText,
+                                onValueChange = {
+                                    editorText = it
+                                    isDirty = true
+                                },
+                                enabled = !busy,
+                                minLines = 3,
+                                maxLines = Int.MAX_VALUE,
+                                placeholder = {
+                                    Text(
+                                        "Quick sticky text (# heading, [ ] task)...",
+                                        color = Color(0xFFA3ABA4),
+                                        fontSize = 12.sp,
+                                    )
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color(0xFFE8E6DF),
+                                    unfocusedTextColor = Color(0xFFE8E6DF),
+                                    focusedContainerColor = Color(0xFF191D1B),
+                                    unfocusedContainerColor = Color(0xFF191D1B),
+                                    focusedBorderColor = Color(0xFF84AC97),
+                                    unfocusedBorderColor = Color(0xFF38403C),
+                                    cursorColor = Color(0xFF84AC97),
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF242926))
+                            .border(1.dp, Color(0xFF38403C), RoundedCornerShape(12.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "No notes open in bubble",
+                            color = Color(0xFFE8E6DF),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Browse your notes, check tasks, or create a quick sticky.",
+                            color = Color(0xFFA3ABA4),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+                        )
+                        Button(
+                            onClick = { paneMode = InAppBubblePaneMode.PICKER },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF84AC97),
+                                contentColor = Color(0xFF16201B),
+                            ),
+                        ) {
+                            Text("Open Note", fontSize = 12.sp)
+                        }
+                    }
                 }
 
-                if (statusLabel != null) {
+                if (statusLabel != null || pendingQueueCount > 0) {
                     Text(
-                        text = statusLabel!!,
-                        color = Color(0xFF84AC97),
+                        text = statusLabel ?: "Offline · $pendingQueueCount queued",
+                        color = if (pendingQueueCount > 0) Color(0xFFD4A359) else Color(0xFF84AC97),
                         style = MaterialTheme.typography.labelSmall,
                     )
                 }
@@ -1555,28 +2360,17 @@ private fun InAppQuickBubbleOverlay(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (activeNote != null && !activeNote.richReadOnly) {
+                    if (pendingQueueCount > 0) {
+                        OutlinedButton(onClick = { reloadFromServer() }) {
+                            Text("Sync ($pendingQueueCount)", color = Color(0xFFD4A359), fontSize = 11.sp)
+                        }
+                    }
+                    if (paneMode == InAppBubblePaneMode.EDITOR && activeNote != null && !activeNote.richReadOnly) {
                         Button(
                             enabled = !busy,
-                            onClick = {
-                                val cookie = CookieManager.getInstance().getCookie(config.serverUrl).orEmpty()
-                                scope.launch {
-                                    busy = true
-                                    try {
-                                        withContext(Dispatchers.IO) {
-                                            BubbleApiClient.savePlainNote(config, cookie, activeNote, editorText)
-                                        }
-                                        isDirty = false
-                                        statusLabel = "Saved"
-                                        reloadFromServer()
-                                    } catch (e: Exception) {
-                                        statusLabel = e.message ?: "Save failed"
-                                    } finally {
-                                        busy = false
-                                    }
-                                }
-                            },
+                            onClick = { persistCurrentNote(activeNote, titleText, editorText, silent = false) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color(0xFF84AC97),
                                 contentColor = Color(0xFF16201B),
@@ -1585,6 +2379,8 @@ private fun InAppQuickBubbleOverlay(
                         ) {
                             Text("Save", fontSize = 12.sp)
                         }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                     if (activeNote != null) {
                         OutlinedButton(
@@ -1593,7 +2389,7 @@ private fun InAppQuickBubbleOverlay(
                                 onJumpToItem(activeNote.id)
                             },
                         ) {
-                            Text("Open", color = Color(0xFFE8E6DF), fontSize = 12.sp)
+                            Text("App", color = Color(0xFFE8E6DF), fontSize = 12.sp)
                         }
                     }
                     OutlinedButton(
@@ -1601,6 +2397,39 @@ private fun InAppQuickBubbleOverlay(
                     ) {
                         Text(
                             if (Settings.canDrawOverlays(context)) "Float" else "Overlay",
+                            color = Color(0xFF84AC97),
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF242926))
+                            .border(1.dp, Color(0xFF38403C), RoundedCornerShape(7.dp))
+                            .pointerInput(maxCardWDp, maxCardHDp) {
+                                detectDragGestures(
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val dxDp = dragAmount.x / density.density
+                                        val dyDp = dragAmount.y / density.density
+                                        cardWidthDp = (cardWidthDp + dxDp).coerceIn(260f, maxCardWDp)
+                                        cardHeightDp = (cardHeightDp + dyDp).coerceIn(260f, maxCardHDp)
+                                    },
+                                    onDragEnd = {
+                                        onUpdateConfig(
+                                            config.copy(
+                                                bubbleCardWidthDp = cardWidthDp.roundToInt().coerceIn(256, 720),
+                                                bubbleCardHeightDp = cardHeightDp.roundToInt().coerceIn(240, 960),
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "◢",
                             color = Color(0xFF84AC97),
                             fontSize = 12.sp,
                         )

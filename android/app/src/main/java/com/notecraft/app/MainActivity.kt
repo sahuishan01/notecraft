@@ -268,6 +268,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        vault.loadConfig()?.let { persisted ->
+            config = persisted
+        }
         val activeConfig = config
         if (activeConfig != null && activeConfig.floatingBubblesEnabled && !BubbleContextStore.overlayDismissedByUser) {
             BubbleOverlayService.syncRunningService(this, true)

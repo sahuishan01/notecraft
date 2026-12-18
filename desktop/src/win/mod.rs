@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod bubble_panel_win;
 pub mod bubble_win;
 pub mod dialogs;
 pub mod http;
@@ -13,15 +14,17 @@ pub mod widget_win;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::Foundation::{
-    GetLastError, CloseHandle, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, TRUE, WPARAM,
+    GetLastError, CloseHandle, BOOL, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, RECT, WPARAM,
+    TRUE,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, CLEARTYPE_QUALITY, DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS, FW_BOLD,
-    FW_NORMAL, FW_SEMIBOLD, HFONT,
+    CreateFontW, CreatePen, DeleteObject, LineTo, MoveToEx, SelectObject, CLEARTYPE_QUALITY,
+    DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
+    PS_SOLID,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -29,9 +32,11 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowTextLengthW, GetWindowTextW, MessageBoxW, SendMessageW, SetWindowPos,
-    SetWindowTextW, HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MB_OK, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_SETFONT,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, MessageBoxW, SendMessageW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, GWL_EXSTYLE,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HWND_NOTOPMOST, HWND_TOPMOST, LWA_ALPHA, MB_ICONERROR, MB_OK, MINMAXINFO, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL, WM_SETFONT, WS_EX_LAYERED,
 };
 
 pub const COLOR_BG: u32 = rgb(0x1D, 0x21, 0x1F);
@@ -259,6 +264,84 @@ pub fn today_local_iso() -> String {
         let mut st: SYSTEMTIME = std::mem::zeroed();
         GetLocalTime(&mut st);
         format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
+    }
+}
+
+pub fn edge_resize_hit_test(wr: &RECT, x_screen: i32, y_screen: i32) -> Option<isize> {
+    const BORDER: i32 = 6;
+    const CORNER: i32 = 14;
+    let near_left = x_screen < wr.left + BORDER;
+    let near_right = x_screen >= wr.right - BORDER;
+    let near_top = y_screen < wr.top + BORDER;
+    let near_bottom = y_screen >= wr.bottom - BORDER;
+
+    if x_screen < wr.left + CORNER && y_screen < wr.top + CORNER {
+        return Some(HTTOPLEFT as isize);
+    }
+    if x_screen >= wr.right - CORNER && y_screen < wr.top + CORNER {
+        return Some(HTTOPRIGHT as isize);
+    }
+    if x_screen < wr.left + CORNER && y_screen >= wr.bottom - CORNER {
+        return Some(HTBOTTOMLEFT as isize);
+    }
+    if x_screen >= wr.right - CORNER && y_screen >= wr.bottom - CORNER {
+        return Some(HTBOTTOMRIGHT as isize);
+    }
+    if near_left {
+        return Some(HTLEFT as isize);
+    }
+    if near_right {
+        return Some(HTRIGHT as isize);
+    }
+    if near_top {
+        return Some(HTTOP as isize);
+    }
+    if near_bottom {
+        return Some(HTBOTTOM as isize);
+    }
+    None
+}
+
+/// # Safety
+/// `lparam` must be a valid `MINMAXINFO*` from a `WM_GETMINMAXINFO` message.
+pub unsafe fn handle_min_track_info(lparam: LPARAM, min_w: i32, min_h: i32) {
+    if lparam == 0 {
+        return;
+    }
+    let mmi = &mut *(lparam as *mut MINMAXINFO);
+    mmi.ptMinTrackSize.x = min_w;
+    mmi.ptMinTrackSize.y = min_h;
+}
+
+/// # Safety
+/// `hdc` must be a valid GDI device context for the target client `rc`.
+pub unsafe fn draw_resize_grip(hdc: HDC, rc: &RECT) {
+    let pen = CreatePen(PS_SOLID, 1, COLOR_ACCENT_SOFT);
+    let old = SelectObject(hdc, pen as _);
+    for off in [4, 7, 10] {
+        MoveToEx(hdc, rc.right - off - 2, rc.bottom - 3, std::ptr::null_mut());
+        LineTo(hdc, rc.right - 2, rc.bottom - off - 3);
+    }
+    SelectObject(hdc, old);
+    DeleteObject(pen as _);
+}
+
+/// # Safety
+/// `hwnd` must be a valid top-level Win32 window handle.
+pub unsafe fn apply_window_opacity(hwnd: HWND, opacity_pct: u8) {
+    let clamped = opacity_pct.clamp(55, 100);
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if clamped >= 100 {
+        if (ex & (WS_EX_LAYERED as isize)) != 0 {
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+        }
+    } else {
+        if (ex & (WS_EX_LAYERED as isize)) == 0 {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED as isize));
+        }
+        let alpha = ((clamped as u32 * 255) / 100).clamp(120, 255) as u8;
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
     }
 }
 

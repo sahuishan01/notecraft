@@ -40,8 +40,10 @@ import com.notecraft.app.security.SecureVault
 import com.notecraft.app.shortcuts.ShortcutActions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +57,7 @@ class BubbleOverlayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var wm: WindowManager
     private lateinit var vault: SecureVault
+    private lateinit var offlineQueue: BubbleOfflineQueue
 
     private var bubbleView: FrameLayout? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
@@ -67,6 +70,12 @@ class BubbleOverlayService : Service() {
     private var countBadge: TextView? = null
     private var monogramLabel: TextView? = null
 
+    private enum class OverlayPaneMode {
+        EDITOR,
+        PICKER,
+        TASKS,
+    }
+
     private var snapshot: BubbleSnapshot? = null
     private var selectedNoteId: String? = null
     private var selectedWorkspaceId: String? = null
@@ -75,12 +84,40 @@ class BubbleOverlayService : Service() {
     private var statusMessage: String = ""
     private var noteEditedDirty = false
     private var suppressWatcher = false
+    private var paneMode = OverlayPaneMode.EDITOR
+    private var previewMode = false
+    private var pickerQuery: String = ""
+    private var pickerFilterAllWs = true
+    private var taskQuery: String = ""
+    private var taskShowCompleted = false
+    private var autoSaveJob: Job? = null
+
+    private var savedCardWidthPx: Int = 0
+    private var savedCardHeightPx: Int = 0
+    private var savedCardX: Int = Int.MIN_VALUE
+    private var savedCardY: Int = Int.MIN_VALUE
 
     private var headerWsChip: TextView? = null
+    private var btnBrowseNotes: TextView? = null
+    private var btnTasksTab: TextView? = null
     private var chipsContainer: LinearLayout? = null
-    private var noteTitleLabel: TextView? = null
+    private var editorPanel: LinearLayout? = null
+    private var emptyOpenPanel: LinearLayout? = null
+    private var pickerPanel: LinearLayout? = null
+    private var pickerListContainer: LinearLayout? = null
+    private var pickerWsChip: TextView? = null
+    private var tasksPanel: LinearLayout? = null
+    private var tasksListContainer: LinearLayout? = null
+    private var tasksFilterBtn: TextView? = null
+    private var noteTitleInput: EditText? = null
+    private var btnStickyPin: TextView? = null
+    private var btnViewEditMode: TextView? = null
+    private var editorScrollView: ScrollView? = null
+    private var previewScrollView: ScrollView? = null
+    private var previewContainer: LinearLayout? = null
     private var noteEditor: EditText? = null
     private var statusTextView: TextView? = null
+    private var syncQueueButton: TextView? = null
     private var saveButton: TextView? = null
     private var contentArea: LinearLayout? = null
     private var lockedBanner: LinearLayout? = null
@@ -101,6 +138,11 @@ class BubbleOverlayService : Service() {
         super.onCreate()
         wm = getSystemService(WindowManager::class.java)
         vault = SecureVault(this)
+        offlineQueue = BubbleOfflineQueue(vault)
+        vault.loadConfig()?.let { cfg ->
+            savedCardWidthPx = dp(cfg.bubbleCardWidthDp)
+            savedCardHeightPx = dp(cfg.bubbleCardHeightDp)
+        }
 
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
@@ -134,7 +176,9 @@ class BubbleOverlayService : Service() {
                 val targetId = intent.getStringExtra(EXTRA_NOTE_ID)
                 if (!targetId.isNullOrBlank()) {
                     selectedNoteId = targetId
-                    BubbleContextStore.recordOpenedNote(targetId)
+                    paneMode = OverlayPaneMode.EDITOR
+                    noteEditedDirty = false
+                    BubbleContextStore.openNoteInBubble(targetId)
                 }
                 showExpandedCard()
                 refreshSnapshotFromServer()
@@ -368,21 +412,7 @@ class BubbleOverlayService : Service() {
             FrameLayout.LayoutParams(badgePx, badgePx, Gravity.TOP or Gravity.END),
         )
 
-        val closePill = TextView(this).apply {
-            background = circleBg("#352322", "#DC8A82", 1)
-            setTextColor(Color.parseColor("#DC8A82"))
-            text = "✕"
-            textSize = 10f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            contentDescription = "Close bubble"
-            setOnClickListener { dismissByUserClose() }
-        }
-        container.addView(
-            closePill,
-            FrameLayout.LayoutParams(badgePx, badgePx, Gravity.TOP or Gravity.START),
-        )
-
+        val initialEdge = vault.loadConfig()?.bubbleDockEdge ?: "right"
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -391,7 +421,7 @@ class BubbleOverlayService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenW - sizePx - dp(6)
+            x = if (initialEdge == "left") dp(6) else screenW - sizePx - dp(6)
             y = (screenH / 3).coerceIn(dp(72), screenH - sizePx - dp(96))
         }
 
@@ -437,10 +467,14 @@ class BubbleOverlayService : Service() {
                     if (moved && insideCloseZone) {
                         dismissByUserClose()
                     } else if (moved) {
-                        // Snap cleanly back onto right screen edge
-                        val snapX = resources.displayMetrics.widthPixels - sizePx - dp(6)
-                        p.x = snapX
+                        val curW = resources.displayMetrics.widthPixels
+                        val bx = p.x + sizePx / 2f
+                        val snapLeft = bx < (curW / 2f)
+                        p.x = if (snapLeft) dp(6) else curW - sizePx - dp(6)
                         runCatching { wm.updateViewLayout(container, p) }
+                        vault.loadConfig()?.let { cfg ->
+                            vault.saveConfig(cfg.copy(bubbleDockEdge = if (snapLeft) "left" else "right"))
+                        }
                     } else {
                         toggleExpandedCard()
                     }
@@ -449,7 +483,9 @@ class BubbleOverlayService : Service() {
                 MotionEvent.ACTION_CANCEL -> {
                     hideCloseTarget()
                     if (moved) {
-                        p.x = resources.displayMetrics.widthPixels - sizePx - dp(6)
+                        val curW = resources.displayMetrics.widthPixels
+                        val snapLeft = (vault.loadConfig()?.bubbleDockEdge ?: "right") == "left"
+                        p.x = if (snapLeft) dp(6) else curW - sizePx - dp(6)
                         runCatching { wm.updateViewLayout(container, p) }
                     }
                     true
@@ -472,9 +508,34 @@ class BubbleOverlayService : Service() {
     }
 
     private fun collapseCard() {
+        flushDirtyBeforeSwitch()
         cardView?.let { runCatching { wm.removeView(it) } }
         cardView = null
         cardParams = null
+        headerWsChip = null
+        btnBrowseNotes = null
+        btnTasksTab = null
+        chipsContainer = null
+        editorPanel = null
+        emptyOpenPanel = null
+        pickerPanel = null
+        pickerListContainer = null
+        pickerWsChip = null
+        tasksPanel = null
+        tasksListContainer = null
+        tasksFilterBtn = null
+        noteTitleInput = null
+        btnStickyPin = null
+        btnViewEditMode = null
+        editorScrollView = null
+        previewScrollView = null
+        previewContainer = null
+        noteEditor = null
+        statusTextView = null
+        syncQueueButton = null
+        saveButton = null
+        contentArea = null
+        lockedBanner = null
     }
 
     private fun showExpandedCard() {
@@ -482,27 +543,44 @@ class BubbleOverlayService : Service() {
             refreshLockAndUi()
             return
         }
+        val persistedCfg = vault.loadConfig()
         val screenW = resources.displayMetrics.widthPixels
-        val cardW = (screenW - dp(28)).coerceAtMost(dp(344))
+        val screenH = resources.displayMetrics.heightPixels
+        val minW = dp(256)
+        val maxW = (screenW - dp(16)).coerceAtLeast(minW)
+        val minH = dp(250)
+        val maxH = (screenH - dp(72)).coerceAtLeast(minH)
+        val defaultW = dp(persistedCfg?.bubbleCardWidthDp ?: 344)
+        val defaultH = dp(persistedCfg?.bubbleCardHeightDp ?: 420)
+        val cardW = (if (savedCardWidthPx > 0) savedCardWidthPx else defaultW).coerceIn(minW, maxW)
+        val cardH = (if (savedCardHeightPx > 0) savedCardHeightPx else defaultH).coerceIn(minH, maxH)
+        savedCardWidthPx = cardW
+        savedCardHeightPx = cardH
+
+        val initialX = if (savedCardX != Int.MIN_VALUE) savedCardX else ((screenW - cardW) / 2)
+        val initialY = if (savedCardY != Int.MIN_VALUE) savedCardY else dp(64)
+        savedCardX = initialX.coerceIn(dp(4), (screenW - cardW - dp(4)).coerceAtLeast(dp(4)))
+        savedCardY = initialY.coerceIn(dp(32), (screenH - cardH - dp(24)).coerceAtLeast(dp(32)))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg("#1D211F", "#38403C", 1, 16)
             elevation = dp(12).toFloat()
-            setPadding(dp(12), dp(10), dp(12), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
-        // Top bar
+        // Draggable Top bar
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(2), dp(4), dp(8))
         }
         val brand = TextView(this).apply {
-            text = "NoteCraft"
-            setTextColor(Color.parseColor("#E8E6DF"))
-            textSize = 14f
+            text = "≡"
+            setTextColor(Color.parseColor("#84AC97"))
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(4), 0)
         }
         header.addView(brand)
 
@@ -512,7 +590,7 @@ class BubbleOverlayService : Service() {
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             background = roundedBg("#242926", "#38403C", 1, 8)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setPadding(dp(7), dp(3), dp(7), dp(3))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener { cycleWorkspace() }
@@ -521,24 +599,62 @@ class BubbleOverlayService : Service() {
         header.addView(
             wsChip,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(8)
-                rightMargin = dp(8)
+                leftMargin = dp(4)
+                rightMargin = dp(5)
             },
         )
 
+        val btnOpenList = pillButton("Open", "#2D3330", "#84AC97") {
+            paneMode = if (paneMode == OverlayPaneMode.PICKER) OverlayPaneMode.EDITOR else OverlayPaneMode.PICKER
+            refreshLockAndUi()
+        }
+        btnBrowseNotes = btnOpenList
+        val btnTasks = pillButton("Tasks", "#2D3330", "#84AC97") {
+            paneMode = if (paneMode == OverlayPaneMode.TASKS) OverlayPaneMode.EDITOR else OverlayPaneMode.TASKS
+            refreshLockAndUi()
+        }
+        btnTasksTab = btnTasks
         val btnNew = pillButton("+ Sticky", "#84AC97", "#16201B") { createStickyInActiveWorkspace() }
         val btnApp = pillButton("App", "#2D3330", "#E8E6DF") { openSelectedNoteInApp() }
         val btnMin = pillButton("●", "#2D3330", "#84AC97") { collapseCard() }
-        val btnStop = pillButton("✕ Close", "#352322", "#DC8A82") { dismissByUserClose() }
 
-        listOf(btnNew, btnApp, btnMin, btnStop).forEachIndexed { i, b ->
+        listOf(btnOpenList, btnTasks, btnNew, btnApp, btnMin).forEachIndexed { i, b ->
             header.addView(
                 b,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { if (i > 0) leftMargin = dp(5) },
+                ).apply { if (i > 0) leftMargin = dp(4) },
             )
+        }
+        var dragCardStartX = 0
+        var dragCardStartY = 0
+        var dragTouchStartX = 0f
+        var dragTouchStartY = 0f
+        brand.setOnTouchListener { _, ev ->
+            val p = cardParams ?: return@setOnTouchListener false
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragCardStartX = p.x
+                    dragCardStartY = p.y
+                    dragTouchStartX = ev.rawX
+                    dragTouchStartY = ev.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val curScreenW = resources.displayMetrics.widthPixels
+                    val curScreenH = resources.displayMetrics.heightPixels
+                    p.x = (dragCardStartX + (ev.rawX - dragTouchStartX).toInt())
+                        .coerceIn(dp(4), (curScreenW - p.width - dp(4)).coerceAtLeast(dp(4)))
+                    p.y = (dragCardStartY + (ev.rawY - dragTouchStartY).toInt())
+                        .coerceIn(dp(32), (curScreenH - p.height - dp(24)).coerceAtLeast(dp(32)))
+                    savedCardX = p.x
+                    savedCardY = p.y
+                    runCatching { wm.updateViewLayout(root, p) }
+                    true
+                }
+                else -> false
+            }
         }
         root.addView(header)
 
@@ -574,13 +690,20 @@ class BubbleOverlayService : Service() {
         lockBox.addView(lockSub)
         lockBox.addView(unlockBtn)
         lockedBanner = lockBox
-        root.addView(lockBox)
+        root.addView(
+            lockBox,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
 
         // Unlocked content container
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         contentArea = content
+        root.addView(
+            content,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
 
         val chipRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -599,32 +722,77 @@ class BubbleOverlayService : Service() {
             ).apply { bottomMargin = dp(8) },
         )
 
-        val titleTv = TextView(this).apply {
-            text = "Select a sticky or opened note"
-            setTextColor(Color.parseColor("#E8E6DF"))
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+        // Editor panel (shown when a note is active and picker/tasks closed)
+        val edPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        noteTitleLabel = titleTv
-        content.addView(
-            titleTv,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { bottomMargin = dp(6) },
+        editorPanel = edPanel
+
+        val titleBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
+        }
+        val titleInput = EditText(this).apply {
+            background = roundedBg("#242926", "#38403C", 1, 8)
+            setTextColor(Color.parseColor("#E8E6DF"))
+            setHintTextColor(Color.parseColor("#A3ABA4"))
+            hint = "Note title"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setSingleLine(true)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (!suppressWatcher) {
+                        noteEditedDirty = true
+                        statusTextView?.text = "Editing..."
+                        scheduleAutoSave()
+                    }
+                }
+            })
+        }
+        noteTitleInput = titleInput
+        titleBar.addView(
+            titleInput,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
+
+        val stickyPin = pillButton("☆ Pin", "#2D3330", "#A3ABA4") { toggleStickyOnCurrentNote() }
+        btnStickyPin = stickyPin
+        titleBar.addView(
+            stickyPin,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(5) },
+        )
+
+        val modeToggle = pillButton("View", "#2D3330", "#84AC97") {
+            previewMode = !previewMode
+            refreshLockAndUi()
+        }
+        btnViewEditMode = modeToggle
+        titleBar.addView(
+            modeToggle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(4) },
+        )
+        edPanel.addView(titleBar)
 
         val editor = EditText(this).apply {
             background = roundedBg("#191D1B", "#38403C", 1, 10)
             setTextColor(Color.parseColor("#E8E6DF"))
             setHintTextColor(Color.parseColor("#A3ABA4"))
-            hint = "Write quick sticky note..."
+            hint = "Write quick sticky note (# heading, [ ] task)..."
             textSize = 13f
             gravity = Gravity.TOP or Gravity.START
-            minLines = 5
-            maxLines = 10
+            minLines = 3
+            maxLines = Int.MAX_VALUE
             setPadding(dp(10), dp(10), dp(10), dp(10))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -632,20 +800,238 @@ class BubbleOverlayService : Service() {
                 override fun afterTextChanged(s: Editable?) {
                     if (!suppressWatcher) {
                         noteEditedDirty = true
-                        statusTextView?.text = "Unsaved changes"
+                        statusTextView?.text = "Editing..."
+                        scheduleAutoSave()
                     }
                 }
             })
         }
         noteEditor = editor
         val editorScroll = ScrollView(this).apply {
-            addView(editor)
+            isFillViewport = true
+            addView(
+                editor,
+                android.view.ViewGroup.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
         }
-        content.addView(
+        editorScrollView = editorScroll
+        edPanel.addView(
             editorScroll,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(164)),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
         )
 
+        val prevList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+        }
+        previewContainer = prevList
+        val prevScroll = ScrollView(this).apply {
+            background = roundedBg("#191D1B", "#38403C", 1, 10)
+            visibility = View.GONE
+            addView(prevList)
+        }
+        previewScrollView = prevScroll
+        edPanel.addView(
+            prevScroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        content.addView(
+            edPanel,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        // Empty open tabs panel (when user closes all notes inside the bubble)
+        val emptyPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = roundedBg("#242926", "#38403C", 1, 12)
+            setPadding(dp(16), dp(18), dp(16), dp(18))
+            visibility = View.GONE
+        }
+        val emptyMsg = TextView(this).apply {
+            text = "No notes open in bubble"
+            setTextColor(Color.parseColor("#E8E6DF"))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        val emptySub = TextView(this).apply {
+            text = "Open an existing note, check tasks, or create a quick sticky."
+            setTextColor(Color.parseColor("#A3ABA4"))
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(12))
+        }
+        val emptyBtns = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        emptyBtns.addView(
+            pillButton("Open Note", "#84AC97", "#16201B") {
+                paneMode = OverlayPaneMode.PICKER
+                refreshLockAndUi()
+            },
+        )
+        emptyBtns.addView(
+            pillButton("Tasks", "#2D3330", "#84AC97") {
+                paneMode = OverlayPaneMode.TASKS
+                refreshLockAndUi()
+            },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        emptyBtns.addView(
+            pillButton("+ Sticky", "#2D3330", "#E8E6DF") { createStickyInActiveWorkspace() },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        emptyPanel.addView(emptyMsg)
+        emptyPanel.addView(emptySub)
+        emptyPanel.addView(emptyBtns)
+        emptyOpenPanel = emptyPanel
+        content.addView(
+            emptyPanel,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        // In-bubble Note Picker / Manager panel
+        val pPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        pickerPanel = pPanel
+
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        val searchBox = EditText(this).apply {
+            background = roundedBg("#191D1B", "#38403C", 1, 8)
+            setTextColor(Color.parseColor("#E8E6DF"))
+            setHintTextColor(Color.parseColor("#A3ABA4"))
+            hint = "Search notes, stickies, folders..."
+            textSize = 12f
+            setSingleLine(true)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setText(pickerQuery)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    pickerQuery = s?.toString().orEmpty()
+                    rebuildPickerRows()
+                }
+            })
+        }
+        searchRow.addView(
+            searchBox,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        val wsScopeBtn = pillButton(if (pickerFilterAllWs) "All WS" else "Active WS", "#242926", "#84AC97") {
+            pickerFilterAllWs = !pickerFilterAllWs
+            pickerWsChip?.text = if (pickerFilterAllWs) "All WS" else "Active WS"
+            rebuildPickerRows()
+        }
+        pickerWsChip = wsScopeBtn
+        searchRow.addView(
+            wsScopeBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        pPanel.addView(searchRow)
+
+        val pList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        pickerListContainer = pList
+        val pScroll = ScrollView(this).apply {
+            addView(pList)
+        }
+        pPanel.addView(
+            pScroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        content.addView(
+            pPanel,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        // Global My Tasks panel inside bubble
+        val tPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        tasksPanel = tPanel
+
+        val taskFilterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        val taskSearchBox = EditText(this).apply {
+            background = roundedBg("#191D1B", "#38403C", 1, 8)
+            setTextColor(Color.parseColor("#E8E6DF"))
+            setHintTextColor(Color.parseColor("#A3ABA4"))
+            hint = "Filter tasks across unlocked notes..."
+            textSize = 12f
+            setSingleLine(true)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setText(taskQuery)
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    taskQuery = s?.toString().orEmpty()
+                    rebuildTaskRows()
+                }
+            })
+        }
+        taskFilterRow.addView(
+            taskSearchBox,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        val tToggle = pillButton(if (taskShowCompleted) "All" else "Open", "#242926", "#84AC97") {
+            taskShowCompleted = !taskShowCompleted
+            tasksFilterBtn?.text = if (taskShowCompleted) "All" else "Open"
+            rebuildTaskRows()
+        }
+        tasksFilterBtn = tToggle
+        taskFilterRow.addView(
+            tToggle,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        tPanel.addView(taskFilterRow)
+
+        val tList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        tasksListContainer = tList
+        val tScroll = ScrollView(this).apply {
+            addView(tList)
+        }
+        tPanel.addView(
+            tScroll,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+        content.addView(
+            tPanel,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
+        )
+
+        // Shared footer with status, queued Sync pill, Save, and bottom-right resize grip
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -663,23 +1049,92 @@ class BubbleOverlayService : Service() {
             statusTv,
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        val saveBtn = pillButton("Save", "#84AC97", "#16201B") { saveCurrentNote() }
+        val syncBtn = pillButton("Sync", "#352322", "#D4A359") {
+            refreshSnapshotFromServer()
+        }.apply {
+            visibility = View.GONE
+        }
+        syncQueueButton = syncBtn
+        footer.addView(
+            syncBtn,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { rightMargin = dp(5) },
+        )
+        val saveBtn = pillButton("Save", "#84AC97", "#16201B") { saveCurrentNote(silent = false) }
         saveButton = saveBtn
         footer.addView(saveBtn)
-        content.addView(footer)
 
-        root.addView(content)
+        val resizeGrip = TextView(this).apply {
+            text = "◢"
+            setTextColor(Color.parseColor("#84AC97"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            background = roundedBg("#242926", "#38403C", 1, 7)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            contentDescription = "Drag to resize bubble window"
+        }
+        var resizeStartW = 0
+        var resizeStartH = 0
+        var resizeStartX = 0f
+        var resizeStartY = 0f
+        resizeGrip.setOnTouchListener { _, ev ->
+            val p = cardParams ?: return@setOnTouchListener false
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    resizeStartW = p.width
+                    resizeStartH = p.height
+                    resizeStartX = ev.rawX
+                    resizeStartY = ev.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val curScreenW = resources.displayMetrics.widthPixels
+                    val curScreenH = resources.displayMetrics.heightPixels
+                    val dx = (ev.rawX - resizeStartX).toInt()
+                    val dy = (ev.rawY - resizeStartY).toInt()
+                    val curMaxW = (curScreenW - p.x - dp(6)).coerceAtLeast(minW)
+                    val curMaxH = (curScreenH - p.y - dp(20)).coerceAtLeast(minH)
+                    p.width = (resizeStartW + dx).coerceIn(minW, curMaxW)
+                    p.height = (resizeStartH + dy).coerceIn(minH, curMaxH)
+                    savedCardWidthPx = p.width
+                    savedCardHeightPx = p.height
+                    runCatching { wm.updateViewLayout(root, p) }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val density = resources.displayMetrics.density.coerceAtLeast(1f)
+                    val wDp = (p.width / density).toInt().coerceIn(256, 720)
+                    val hDp = (p.height / density).toInt().coerceIn(240, 960)
+                    vault.loadConfig()?.let { cfg ->
+                        vault.saveConfig(cfg.copy(bubbleCardWidthDp = wDp, bubbleCardHeightDp = hDp))
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        footer.addView(
+            resizeGrip,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { leftMargin = dp(6) },
+        )
+        content.addView(footer)
 
         val params = WindowManager.LayoutParams(
             cardW,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            cardH,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(76)
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            gravity = Gravity.TOP or Gravity.START
+            x = savedCardX
+            y = savedCardY
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
         }
 
         cardView = root
@@ -724,6 +1179,11 @@ class BubbleOverlayService : Service() {
 
         scope.launch {
             try {
+                if (offlineQueue.pendingCount() > 0 && snapshot != null) {
+                    withContext(Dispatchers.IO) {
+                        offlineQueue.flushPending(cfg, cookieHeader, snapshot)
+                    }
+                }
                 val res = withContext(Dispatchers.IO) {
                     BubbleApiClient.fetchSnapshot(cfg, cookieHeader, prefWs, opened, activeNote)
                 }
@@ -733,40 +1193,516 @@ class BubbleOverlayService : Service() {
                     statusMessage = "Sign in inside NoteCraft app"
                 } else {
                     unauthorized = false
-                    snapshot = res.snapshot
-                    res.snapshot?.let { snap ->
+                    var loadedSnap = res.snapshot
+                    if (loadedSnap != null && offlineQueue.pendingCount() > 0) {
+                        val flush = withContext(Dispatchers.IO) {
+                            offlineQueue.flushPending(cfg, cookieHeader, loadedSnap)
+                        }
+                        loadedSnap = offlineQueue.applyPendingToSnapshot(loadedSnap)
+                        if (flush.syncedCount > 0 && flush.remainingCount == 0) {
+                            statusMessage = "Synced ${flush.syncedCount} queued edit(s)"
+                        } else if (flush.remainingCount > 0) {
+                            statusMessage = "Queued (${flush.remainingCount})"
+                        }
+                    } else {
+                        statusMessage = ""
+                    }
+                    snapshot = loadedSnap
+                    loadedSnap?.let { snap ->
                         BubbleContextStore.updateSnapshot(snap)
                         if (selectedWorkspaceId == null) {
                             selectedWorkspaceId = snap.activeWorkspaceId
                         }
-                        if (selectedNoteId == null || snap.notes.none { it.id == selectedNoteId }) {
-                            selectedNoteId = snap.notes.firstOrNull()?.id
+                        val closedIds = BubbleContextStore.closedInBubbleIds.value
+                        val openTabs = BubbleDocCodec.selectOpenBubbleNotes(snap, ctx.openedNoteIds, closedIds)
+                        if (selectedNoteId == null || openTabs.none { it.id == selectedNoteId }) {
+                            selectedNoteId = openTabs.firstOrNull()?.id
                         }
                     }
-                    statusMessage = ""
                 }
             } catch (e: Exception) {
-                statusMessage = e.message ?: "Sync error"
+                val pending = offlineQueue.pendingCount()
+                statusMessage = if (BubbleOfflineCodec.isConnectivityError(e) && pending > 0) {
+                    "Offline · $pending queued"
+                } else {
+                    e.message ?: "Sync error"
+                }
             }
             refreshLockAndUi()
         }
     }
 
     private fun cycleWorkspace() {
+        flushDirtyBeforeSwitch()
         val snap = snapshot ?: return
         val unlockedWs = snap.workspaces.filter { !it.isLocked || it.isUnlocked }
         if (unlockedWs.isEmpty()) return
         val idx = unlockedWs.indexOfFirst { it.id == selectedWorkspaceId }
         val next = unlockedWs[(idx + 1) % unlockedWs.size]
         selectedWorkspaceId = next.id
-        val noteInWs = snap.notes.firstOrNull { it.workspaceId == next.id }
+        val closedIds = BubbleContextStore.closedInBubbleIds.value
+        val openTabs = BubbleDocCodec.selectOpenBubbleNotes(snap, BubbleContextStore.context.value.openedNoteIds, closedIds)
+        val noteInWs = openTabs.firstOrNull { it.workspaceId == next.id }
         if (noteInWs != null) {
             selectedNoteId = noteInWs.id
+            noteEditedDirty = false
         }
         refreshLockAndUi()
     }
 
+    private fun openNoteInsideBubble(item: BubbleNoteItem) {
+        flushDirtyBeforeSwitch()
+        BubbleContextStore.openNoteInBubble(item.id)
+        selectedNoteId = item.id
+        selectedWorkspaceId = item.workspaceId
+        paneMode = OverlayPaneMode.EDITOR
+        previewMode = !item.richReadOnly && item.plainText.isNotBlank()
+        noteEditedDirty = false
+        statusMessage = ""
+        refreshLockAndUi()
+    }
+
+    private fun closeNoteInsideBubble(noteId: String) {
+        if (selectedNoteId == noteId) {
+            flushDirtyBeforeSwitch()
+        }
+        BubbleContextStore.closeNoteInBubble(noteId)
+        if (selectedNoteId == noteId) {
+            val snap = snapshot
+            val ctx = BubbleContextStore.context.value
+            val closedIds = BubbleContextStore.closedInBubbleIds.value
+            val remaining = if (snap != null) {
+                BubbleDocCodec.selectOpenBubbleNotes(snap, ctx.openedNoteIds, closedIds)
+            } else {
+                emptyList()
+            }
+            selectedNoteId = remaining.firstOrNull()?.id
+            noteEditedDirty = false
+        }
+        statusMessage = ""
+        refreshLockAndUi()
+    }
+
+    private fun rebuildPickerRows() {
+        val listBox = pickerListContainer ?: return
+        listBox.removeAllViews()
+        val snap = snapshot
+        if (snap == null) {
+            listBox.addView(
+                TextView(this).apply {
+                    text = if (unauthorized) "Sign in inside NoteCraft" else "Loading notes..."
+                    setTextColor(Color.parseColor("#A3ABA4"))
+                    textSize = 12f
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                },
+            )
+            return
+        }
+        val ctx = BubbleContextStore.context.value
+        val closedIds = BubbleContextStore.closedInBubbleIds.value
+        val openSet = BubbleDocCodec.selectOpenBubbleNotes(snap, ctx.openedNoteIds, closedIds).map { it.id }.toSet()
+        val q = pickerQuery.trim().lowercase()
+        val activeWs = selectedWorkspaceId ?: snap.activeWorkspaceId
+        val items = snap.allNotes.filter { item ->
+            (pickerFilterAllWs || activeWs == null || item.workspaceId == activeWs) &&
+                (q.isEmpty() ||
+                    item.title.lowercase().contains(q) ||
+                    item.workspaceTitle.lowercase().contains(q) ||
+                    item.folderPath.lowercase().contains(q))
+        }
+        if (items.isEmpty()) {
+            listBox.addView(
+                TextView(this).apply {
+                    text = if (q.isEmpty()) "No unlocked notes found" else "No matching notes"
+                    setTextColor(Color.parseColor("#A3ABA4"))
+                    textSize = 12f
+                    setPadding(dp(4), dp(12), dp(4), dp(12))
+                },
+            )
+            return
+        }
+        items.forEachIndexed { idx, item ->
+            val isOpen = item.id in openSet
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg("#242926", if (isOpen) "#84AC97" else "#38403C", 1, 10)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                setOnClickListener { openNoteInsideBubble(item) }
+            }
+            val metaCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val tLabel = TextView(this).apply {
+                val star = if (item.isSticky) "★ " else ""
+                text = "$star${item.title}"
+                setTextColor(Color.parseColor("#E8E6DF"))
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val locText = buildString {
+                append(item.workspaceTitle)
+                if (item.folderPath.isNotEmpty()) append(" / ${item.folderPath}")
+                if (isOpen) append(" · Open")
+            }
+            val subLabel = TextView(this).apply {
+                text = locText
+                setTextColor(Color.parseColor("#A3ABA4"))
+                textSize = 10f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            metaCol.addView(tLabel)
+            metaCol.addView(subLabel)
+            row.addView(metaCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+            if (isOpen) {
+                row.addView(
+                    pillButton("Close", "#352322", "#DC8A82") { closeNoteInsideBubble(item.id) },
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { leftMargin = dp(6) },
+                )
+            } else {
+                row.addView(
+                    pillButton("Open", "#84AC97", "#16201B") { openNoteInsideBubble(item) },
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { leftMargin = dp(6) },
+                )
+            }
+
+            listBox.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { if (idx > 0) topMargin = dp(6) },
+            )
+        }
+    }
+
+    private fun rebuildTaskRows() {
+        val listBox = tasksListContainer ?: return
+        listBox.removeAllViews()
+        val snap = snapshot
+        if (snap == null) {
+            listBox.addView(
+                TextView(this).apply {
+                    text = if (unauthorized) "Sign in inside NoteCraft" else "Loading tasks..."
+                    setTextColor(Color.parseColor("#A3ABA4"))
+                    textSize = 12f
+                    setPadding(dp(4), dp(8), dp(4), dp(8))
+                },
+            )
+            return
+        }
+        val q = taskQuery.trim().lowercase()
+        val allTasks = BubbleDocCodec.extractTasksFromSnapshot(snap).filter { task ->
+            (taskShowCompleted || !task.checked) &&
+                (q.isEmpty() ||
+                    task.text.lowercase().contains(q) ||
+                    task.noteTitle.lowercase().contains(q) ||
+                    task.workspaceTitle.lowercase().contains(q))
+        }
+        if (allTasks.isEmpty()) {
+            listBox.addView(
+                TextView(this).apply {
+                    text = if (q.isEmpty()) "No tasks in unlocked notes." else "No matching tasks."
+                    setTextColor(Color.parseColor("#A3ABA4"))
+                    textSize = 12f
+                    setPadding(dp(4), dp(12), dp(4), dp(12))
+                },
+            )
+            return
+        }
+        allTasks.forEachIndexed { idx, task ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg("#242926", "#38403C", 1, 10)
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+            }
+            val checkPill = pillButton(
+                if (task.checked) "☑" else "☐",
+                if (task.checked) "#2D3330" else "#84AC97",
+                if (task.checked) "#84AC97" else "#16201B",
+            ) {
+                toggleGlobalTask(task)
+            }
+            row.addView(checkPill)
+
+            val metaCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), 0, 0, 0)
+                setOnClickListener {
+                    snap.allNotes.firstOrNull { it.id == task.itemId }?.let { openNoteInsideBubble(it) }
+                }
+            }
+            metaCol.addView(
+                TextView(this).apply {
+                    text = task.text
+                    setTextColor(Color.parseColor(if (task.checked) "#A3ABA4" else "#E8E6DF"))
+                    textSize = 12f
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+            )
+            metaCol.addView(
+                TextView(this).apply {
+                    text = "${task.noteTitle} · ${task.workspaceTitle}"
+                    setTextColor(Color.parseColor("#84AC97"))
+                    textSize = 10f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+            )
+            row.addView(metaCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            listBox.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { if (idx > 0) topMargin = dp(6) },
+            )
+        }
+    }
+
+    private fun toggleGlobalTask(task: BubbleTaskEntry) {
+        val cfg = vault.loadConfig() ?: return
+        val note = snapshot?.allNotes?.firstOrNull { it.id == task.itemId } ?: return
+        val nextChecked = !task.checked
+        val nextDoc = BubbleDocCodec.toggleTaskInContentJson(note.rawContentJson, task.taskIndex, nextChecked)
+            ?: return
+        val (nextPlain, _) = BubbleDocCodec.extractEditablePlainText(nextDoc)
+        val cookieHeader = CookieManager.getInstance().getCookie(cfg.serverUrl).orEmpty()
+
+        // Optimistically reflect change in memory immediately
+        snapshot = snapshot?.let { cur ->
+            val updatedNote = note.copy(
+                rawContentJson = nextDoc,
+                plainText = if (!note.richReadOnly) nextPlain else note.plainText,
+            )
+            cur.copy(
+                notes = cur.notes.map { if (it.id == note.id) updatedNote else it },
+                allNotes = cur.allNotes.map { if (it.id == note.id) updatedNote else it },
+            )
+        }
+        if (selectedNoteId == note.id && !noteEditedDirty) {
+            suppressWatcher = true
+            noteEditor?.setText(nextPlain)
+            suppressWatcher = false
+        }
+        refreshLockAndUi()
+
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    BubbleApiClient.patchContentJson(cfg, cookieHeader, note.id, nextDoc)
+                }
+                statusMessage = "Task updated"
+            } catch (e: Exception) {
+                if (BubbleOfflineCodec.isConnectivityError(e)) {
+                    val qCount = offlineQueue.enqueue(
+                        PendingBubbleOp(
+                            kind = PendingOpKind.TOGGLE_TASK,
+                            itemId = note.id,
+                            taskIndex = task.taskIndex,
+                            checked = nextChecked,
+                        ),
+                    )
+                    statusMessage = "Saved offline · $qCount queued"
+                } else {
+                    statusMessage = e.message ?: "Task update failed"
+                }
+            }
+            refreshLockAndUi()
+        }
+    }
+
+    private fun rebuildPreviewBlocks(plainText: String) {
+        val box = previewContainer ?: return
+        box.removeAllViews()
+        val blocks = BubbleDocCodec.parseSafePreviewBlocks(plainText)
+        if (blocks.isEmpty()) {
+            box.addView(
+                TextView(this).apply {
+                    text = "Empty note — tap Edit to write"
+                    setTextColor(Color.parseColor("#A3ABA4"))
+                    textSize = 12f
+                },
+            )
+            return
+        }
+        blocks.forEachIndexed { idx, block ->
+            val view: View = when (block) {
+                is BubblePreviewBlock.Heading -> TextView(this).apply {
+                    text = block.text
+                    setTextColor(Color.parseColor(if (block.level == 1) "#84AC97" else "#E8E6DF"))
+                    textSize = when (block.level) {
+                        1 -> 16f
+                        2 -> 14.5f
+                        else -> 13.5f
+                    }
+                    typeface = Typeface.DEFAULT_BOLD
+                }
+                is BubblePreviewBlock.TaskItem -> LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBg("#242926", "#38403C", 1, 7)
+                    setPadding(dp(8), dp(5), dp(8), dp(5))
+                    setOnClickListener { toggleCheckboxInCurrentNote(block.taskIndex) }
+                    addView(
+                        TextView(this@BubbleOverlayService).apply {
+                            text = if (block.checked) "☑" else "☐"
+                            setTextColor(Color.parseColor(if (block.checked) "#84AC97" else "#E8E6DF"))
+                            textSize = 14f
+                            setPadding(0, 0, dp(8), 0)
+                        },
+                    )
+                    addView(
+                        TextView(this@BubbleOverlayService).apply {
+                            text = block.text
+                            setTextColor(Color.parseColor(if (block.checked) "#A3ABA4" else "#E8E6DF"))
+                            textSize = 12.5f
+                        },
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                }
+                is BubblePreviewBlock.CodeBlock -> LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundedBg("#151917", "#38403C", 1, 8)
+                    setPadding(dp(8), dp(6), dp(8), dp(6))
+                    addView(
+                        TextView(this@BubbleOverlayService).apply {
+                            text = if (block.lang.isNotEmpty()) "${block.lang} · read-only" else "code · read-only"
+                            setTextColor(Color.parseColor("#84AC97"))
+                            textSize = 10f
+                        },
+                    )
+                    addView(
+                        TextView(this@BubbleOverlayService).apply {
+                            text = block.code
+                            setTextColor(Color.parseColor("#E8E6DF"))
+                            textSize = 11.5f
+                            typeface = Typeface.MONOSPACE
+                        },
+                    )
+                }
+                is BubblePreviewBlock.Quote -> TextView(this).apply {
+                    text = "▎ ${block.text}"
+                    setTextColor(Color.parseColor("#A3ABA4"))
+                    textSize = 12.5f
+                }
+                is BubblePreviewBlock.BulletItem -> TextView(this).apply {
+                    text = "•  ${block.text}"
+                    setTextColor(Color.parseColor("#E8E6DF"))
+                    textSize = 12.5f
+                }
+                is BubblePreviewBlock.OrderedItem -> TextView(this).apply {
+                    text = "${block.marker}  ${block.text}"
+                    setTextColor(Color.parseColor("#E8E6DF"))
+                    textSize = 12.5f
+                }
+                is BubblePreviewBlock.Divider -> View(this).apply {
+                    setBackgroundColor(Color.parseColor("#38403C"))
+                }
+                is BubblePreviewBlock.Paragraph -> TextView(this).apply {
+                    text = block.text
+                    setTextColor(Color.parseColor("#E8E6DF"))
+                    textSize = 12.5f
+                }
+            }
+            val lp = if (block is BubblePreviewBlock.Divider) {
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                    topMargin = if (idx > 0) dp(6) else 0
+                    bottomMargin = dp(2)
+                }
+            } else {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { if (idx > 0) topMargin = dp(5) }
+            }
+            box.addView(view, lp)
+        }
+    }
+
+    private fun toggleCheckboxInCurrentNote(taskIndex: Int) {
+        val note = snapshot?.allNotes?.firstOrNull { it.id == selectedNoteId } ?: return
+        if (note.richReadOnly) return
+        val cur = noteEditor?.text?.toString() ?: note.plainText
+        val toggled = BubbleDocCodec.toggleTaskLine(cur, taskIndex)
+        if (toggled == cur) return
+        suppressWatcher = true
+        noteEditor?.setText(toggled)
+        suppressWatcher = false
+        noteEditedDirty = true
+        rebuildPreviewBlocks(toggled)
+        scheduleAutoSave()
+    }
+
+    private fun toggleStickyOnCurrentNote() {
+        val cfg = vault.loadConfig() ?: return
+        val note = snapshot?.allNotes?.firstOrNull { it.id == selectedNoteId } ?: return
+        val nextSticky = !note.isSticky
+        val cookieHeader = CookieManager.getInstance().getCookie(cfg.serverUrl).orEmpty()
+        snapshot = snapshot?.let { cur ->
+            val updated = note.copy(isSticky = nextSticky)
+            cur.copy(
+                notes = cur.notes.map { if (it.id == note.id) updated else it },
+                allNotes = cur.allNotes.map { if (it.id == note.id) updated else it },
+            )
+        }
+        refreshLockAndUi()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    BubbleApiClient.setNoteSticky(cfg, cookieHeader, note, nextSticky)
+                }
+                statusMessage = if (nextSticky) "Pinned as Sticky" else "Unpinned from Sticky"
+            } catch (e: Exception) {
+                if (BubbleOfflineCodec.isConnectivityError(e)) {
+                    val qCount = offlineQueue.enqueue(
+                        PendingBubbleOp(
+                            kind = PendingOpKind.SET_STICKY,
+                            itemId = note.id,
+                            sticky = nextSticky,
+                        ),
+                    )
+                    statusMessage = "Pin queued offline ($qCount)"
+                } else {
+                    statusMessage = e.message ?: "Pin update failed"
+                }
+            }
+            refreshLockAndUi()
+        }
+    }
+
+    private fun scheduleAutoSave() {
+        autoSaveJob?.cancel()
+        autoSaveJob = scope.launch {
+            delay(1500L)
+            if (noteEditedDirty) {
+                saveCurrentNote(silent = true)
+            }
+        }
+    }
+
+    private fun flushDirtyBeforeSwitch() {
+        autoSaveJob?.cancel()
+        autoSaveJob = null
+        if (noteEditedDirty) {
+            saveCurrentNote(silent = true)
+        }
+    }
+
     private fun createStickyInActiveWorkspace() {
+        flushDirtyBeforeSwitch()
         val cfg = vault.loadConfig() ?: return
         val wsId = selectedWorkspaceId ?: snapshot?.activeWorkspaceId
         if (wsId.isNullOrBlank()) {
@@ -789,7 +1725,9 @@ class BubbleOverlayService : Service() {
                     )
                 }
                 selectedNoteId = created.id
-                BubbleContextStore.recordOpenedNote(created.id)
+                paneMode = OverlayPaneMode.EDITOR
+                previewMode = false
+                BubbleContextStore.openNoteInBubble(created.id)
                 noteEditedDirty = false
                 refreshSnapshotFromServer()
             } catch (e: Exception) {
@@ -799,30 +1737,56 @@ class BubbleOverlayService : Service() {
         }
     }
 
-    private fun saveCurrentNote() {
+    private fun saveCurrentNote(silent: Boolean) {
+        autoSaveJob?.cancel()
         val cfg = vault.loadConfig() ?: return
-        val note = snapshot?.notes?.firstOrNull { it.id == selectedNoteId } ?: return
+        val note = snapshot?.allNotes?.firstOrNull { it.id == selectedNoteId } ?: return
         if (note.richReadOnly) return
         val newText = noteEditor?.text?.toString() ?: return
+        val newTitle = noteTitleInput?.text?.toString()?.trim()?.ifEmpty { note.title } ?: note.title
         val cookieHeader = CookieManager.getInstance().getCookie(cfg.serverUrl).orEmpty()
-        statusMessage = "Saving..."
-        refreshLockAndUi()
+        statusMessage = if (silent) "Auto-saving..." else "Saving..."
+        if (cardView != null) {
+            statusTextView?.text = statusMessage
+        }
         scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    BubbleApiClient.savePlainNote(cfg, cookieHeader, note, newText)
+                val updated = withContext(Dispatchers.IO) {
+                    BubbleApiClient.savePlainNote(cfg, cookieHeader, note, newText, newTitle = newTitle)
                 }
                 noteEditedDirty = false
+                snapshot = snapshot?.let { cur ->
+                    cur.copy(
+                        notes = cur.notes.map { if (it.id == updated.id) updated else it },
+                        allNotes = cur.allNotes.map { if (it.id == updated.id) updated else it },
+                    )
+                }
                 statusMessage = "Saved"
-                refreshSnapshotFromServer()
+                refreshLockAndUi()
             } catch (e: Exception) {
-                statusMessage = e.message ?: "Save failed"
+                if (BubbleOfflineCodec.isConnectivityError(e)) {
+                    val qCount = offlineQueue.enqueue(
+                        PendingBubbleOp(
+                            kind = PendingOpKind.SAVE_NOTE,
+                            itemId = note.id,
+                            title = newTitle,
+                            plainText = newText,
+                            sticky = note.isSticky,
+                        ),
+                    )
+                    noteEditedDirty = false
+                    snapshot = snapshot?.let { offlineQueue.applyPendingToSnapshot(it) }
+                    statusMessage = "Saved offline · $qCount queued"
+                } else {
+                    statusMessage = e.message ?: "Save failed"
+                }
                 refreshLockAndUi()
             }
         }
     }
 
     private fun openSelectedNoteInApp() {
+        flushDirtyBeforeSwitch()
         val targetId = selectedNoteId
         val intent = if (!targetId.isNullOrBlank()) {
             ShortcutActions.buildOpenItemIntent(this, targetId)
@@ -841,12 +1805,22 @@ class BubbleOverlayService : Service() {
         appLocked = lockedNow
 
         val snap = snapshot
-        val noteCount = if (lockedNow) 0 else snap?.notes?.size ?: 0
+        val ctx = BubbleContextStore.context.value
+        val closedIds = BubbleContextStore.closedInBubbleIds.value
+        val openTabs = if (!lockedNow && snap != null) {
+            BubbleDocCodec.selectOpenBubbleNotes(snap, ctx.openedNoteIds, closedIds)
+        } else {
+            emptyList()
+        }
+        val noteCount = if (lockedNow) 0 else openTabs.size
         countBadge?.apply {
             text = if (noteCount > 9) "9+" else noteCount.toString()
             visibility = if (noteCount > 0 && !lockedNow) View.VISIBLE else View.GONE
         }
-        val activeNote = snap?.notes?.firstOrNull { it.id == selectedNoteId }
+        val activeNote = openTabs.firstOrNull { it.id == selectedNoteId } ?: openTabs.firstOrNull()
+        if (activeNote != null && selectedNoteId != activeNote.id) {
+            selectedNoteId = activeNote.id
+        }
         monogramLabel?.text = if (lockedNow) {
             "L"
         } else if (activeNote != null) {
@@ -868,40 +1842,79 @@ class BubbleOverlayService : Service() {
         val wsTitle = snap?.workspaces?.firstOrNull { it.id == (selectedWorkspaceId ?: snap.activeWorkspaceId) }?.title
             ?: "No Workspace"
         headerWsChip?.text = wsTitle
+        btnBrowseNotes?.apply {
+            val active = paneMode == OverlayPaneMode.PICKER
+            text = if (active) "Editor" else "Open"
+            background = roundedBg(if (active) "#84AC97" else "#2D3330", null, 0, 7)
+            setTextColor(Color.parseColor(if (active) "#16201B" else "#84AC97"))
+        }
+        btnTasksTab?.apply {
+            val active = paneMode == OverlayPaneMode.TASKS
+            val openTaskCnt = snap?.let { s -> BubbleDocCodec.extractTasksFromSnapshot(s).count { !it.checked } } ?: 0
+            text = if (openTaskCnt > 0) "Tasks ($openTaskCnt)" else "Tasks"
+            background = roundedBg(if (active) "#84AC97" else "#2D3330", null, 0, 7)
+            setTextColor(Color.parseColor(if (active) "#16201B" else "#84AC97"))
+        }
+
+        val pendingCount = offlineQueue.pendingCount()
+        syncQueueButton?.apply {
+            visibility = if (pendingCount > 0) View.VISIBLE else View.GONE
+            text = "Sync ($pendingCount)"
+        }
 
         chipsContainer?.let { row ->
             row.removeAllViews()
-            if (snap == null || snap.notes.isEmpty()) {
+            if (openTabs.isEmpty()) {
                 val emptyChip = TextView(this).apply {
-                    text = if (unauthorized) "Sign in inside NoteCraft" else "No opened or sticky notes yet"
+                    text = if (unauthorized) "Sign in inside NoteCraft" else "No open notes — tap Open, Tasks, or + Sticky"
                     setTextColor(Color.parseColor("#A3ABA4"))
                     textSize = 11f
                 }
                 row.addView(emptyChip)
             } else {
-                snap.notes.forEachIndexed { idx, item ->
-                    val active = item.id == activeNote?.id
-                    val chip = TextView(this).apply {
-                        val badgePrefix = if (item.isSticky) "● " else ""
-                        text = "$badgePrefix${item.title.take(18)}"
-                        setTextColor(Color.parseColor(if (active) "#16201B" else "#E8E6DF"))
-                        textSize = 11f
-                        typeface = Typeface.DEFAULT_BOLD
+                openTabs.forEachIndexed { idx, item ->
+                    val active = item.id == activeNote?.id && paneMode == OverlayPaneMode.EDITOR
+                    val tabPill = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
                         background = roundedBg(
                             if (active) "#84AC97" else "#2D3330",
                             if (active) null else "#38403C",
                             1,
                             14,
                         )
-                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        setPadding(dp(10), dp(5), dp(6), dp(5))
+                    }
+                    val titleBtn = TextView(this).apply {
+                        val badgePrefix = if (item.isSticky) "★ " else ""
+                        text = "$badgePrefix${item.title.take(16)}"
+                        setTextColor(Color.parseColor(if (active) "#16201B" else "#E8E6DF"))
+                        textSize = 11f
+                        typeface = Typeface.DEFAULT_BOLD
                         setOnClickListener {
+                            flushDirtyBeforeSwitch()
                             selectedNoteId = item.id
+                            paneMode = OverlayPaneMode.EDITOR
+                            previewMode = !item.richReadOnly && item.plainText.isNotBlank()
                             noteEditedDirty = false
+                            statusMessage = ""
                             refreshLockAndUi()
                         }
                     }
+                    val closeTabBtn = TextView(this).apply {
+                        text = "×"
+                        setTextColor(Color.parseColor(if (active) "#16201B" else "#DC8A82"))
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        gravity = Gravity.CENTER
+                        setPadding(dp(6), 0, dp(2), 0)
+                        contentDescription = "Close note in bubble"
+                        setOnClickListener { closeNoteInsideBubble(item.id) }
+                    }
+                    tabPill.addView(titleBtn)
+                    tabPill.addView(closeTabBtn)
                     row.addView(
-                        chip,
+                        tabPill,
                         LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
                             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -911,28 +1924,85 @@ class BubbleOverlayService : Service() {
             }
         }
 
-        if (activeNote == null) {
-            noteTitleLabel?.text = if (unauthorized) "Session Required" else "Tap + Sticky to capture a note"
-            suppressWatcher = true
-            noteEditor?.setText("")
-            noteEditor?.isEnabled = false
-            suppressWatcher = false
-            saveButton?.visibility = View.GONE
-        } else {
-            noteTitleLabel?.text = "${activeNote.title}  ·  ${activeNote.workspaceTitle}"
-            if (!noteEditedDirty) {
+        when {
+            paneMode == OverlayPaneMode.PICKER -> {
+                pickerPanel?.visibility = View.VISIBLE
+                tasksPanel?.visibility = View.GONE
+                editorPanel?.visibility = View.GONE
+                emptyOpenPanel?.visibility = View.GONE
+                saveButton?.visibility = View.GONE
+                statusTextView?.text = "Open or close notes in bubble"
+                rebuildPickerRows()
+            }
+            paneMode == OverlayPaneMode.TASKS -> {
+                pickerPanel?.visibility = View.GONE
+                tasksPanel?.visibility = View.VISIBLE
+                editorPanel?.visibility = View.GONE
+                emptyOpenPanel?.visibility = View.GONE
+                saveButton?.visibility = View.GONE
+                statusTextView?.text = if (pendingCount > 0) "Offline queue: $pendingCount" else "My Tasks across unlocked workspaces"
+                rebuildTaskRows()
+            }
+            activeNote == null -> {
+                pickerPanel?.visibility = View.GONE
+                tasksPanel?.visibility = View.GONE
+                editorPanel?.visibility = View.GONE
+                emptyOpenPanel?.visibility = View.VISIBLE
+                saveButton?.visibility = View.GONE
+                statusTextView?.text = if (unauthorized) "Session Required" else "Bubble ready"
                 suppressWatcher = true
-                noteEditor?.setText(activeNote.plainText)
+                noteTitleInput?.setText("")
+                noteTitleInput?.isEnabled = false
+                noteEditor?.setText("")
+                noteEditor?.isEnabled = false
                 suppressWatcher = false
             }
-            noteEditor?.isEnabled = !activeNote.richReadOnly
-            saveButton?.visibility = if (activeNote.richReadOnly) View.GONE else View.VISIBLE
-            if (activeNote.richReadOnly) {
-                statusTextView?.text = "Rich block preview — tap App to edit"
-            } else if (statusMessage.isNotBlank()) {
-                statusTextView?.text = statusMessage
-            } else {
-                statusTextView?.text = if (activeNote.isSticky) "Sticky Note" else "Opened Note"
+            else -> {
+                pickerPanel?.visibility = View.GONE
+                tasksPanel?.visibility = View.GONE
+                emptyOpenPanel?.visibility = View.GONE
+                editorPanel?.visibility = View.VISIBLE
+                if (!noteEditedDirty) {
+                    suppressWatcher = true
+                    noteTitleInput?.setText(activeNote.title)
+                    noteEditor?.setText(activeNote.plainText)
+                    suppressWatcher = false
+                }
+                noteTitleInput?.isEnabled = !activeNote.richReadOnly
+                btnStickyPin?.apply {
+                    text = if (activeNote.isSticky) "★ Sticky" else "☆ Pin"
+                    background = roundedBg(if (activeNote.isSticky) "#84AC97" else "#2D3330", null, 0, 7)
+                    setTextColor(Color.parseColor(if (activeNote.isSticky) "#16201B" else "#A3ABA4"))
+                }
+                val showPreview = activeNote.richReadOnly || previewMode
+                btnViewEditMode?.apply {
+                    visibility = if (activeNote.richReadOnly) View.GONE else View.VISIBLE
+                    text = if (showPreview) "Edit" else "View"
+                }
+                if (showPreview) {
+                    editorScrollView?.visibility = View.GONE
+                    previewScrollView?.visibility = View.VISIBLE
+                    val displayText = if (noteEditedDirty) {
+                        noteEditor?.text?.toString() ?: activeNote.plainText
+                    } else {
+                        activeNote.plainText
+                    }
+                    rebuildPreviewBlocks(displayText)
+                } else {
+                    previewScrollView?.visibility = View.GONE
+                    editorScrollView?.visibility = View.VISIBLE
+                }
+                noteEditor?.isEnabled = !activeNote.richReadOnly
+                saveButton?.visibility = if (activeNote.richReadOnly) View.GONE else View.VISIBLE
+                if (activeNote.richReadOnly) {
+                    statusTextView?.text = "Rich block preview — tap App to edit"
+                } else if (statusMessage.isNotBlank()) {
+                    statusTextView?.text = statusMessage
+                } else if (pendingCount > 0) {
+                    statusTextView?.text = "Offline · $pendingCount queued"
+                } else {
+                    statusTextView?.text = if (activeNote.isSticky) "Sticky Note · Auto-save on" else "Opened Note · Auto-save on"
+                }
             }
         }
     }

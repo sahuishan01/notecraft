@@ -855,6 +855,9 @@ fun SetupScreen(
                         lockTimeoutMinutes = clampedMins,
                         floatingBubblesEnabled = floatingBubblesEnabled,
                         inAppBubbleBarEnabled = inAppBubbleBarEnabled,
+                        bubbleDockEdge = initialConfig?.bubbleDockEdge ?: "right",
+                        bubbleCardWidthDp = initialConfig?.bubbleCardWidthDp ?: 344,
+                        bubbleCardHeightDp = initialConfig?.bubbleCardHeightDp ?: 420,
                     ),
                 )
             },

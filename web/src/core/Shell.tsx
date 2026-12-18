@@ -16,6 +16,12 @@ import {
   type FolderTreeNode,
   type TagTreeNode,
 } from './hierarchy';
+import {
+  extractPlainSearchText,
+  extractUnlockedTasks,
+  toggleTaskInTipTapContent,
+  type ExtractedTask,
+} from './tasks';
 import { Icon } from './icons';
 import { OrganizeModal } from './OrganizeModal';
 import { PluginHost, type NotificationToast } from './pluginHost';
@@ -86,7 +92,9 @@ function AuthenticatedShell() {
       return 'all';
     }
   });
-  const [navMode, setNavMode] = useState<'folders' | 'tags'>('folders');
+  const [navMode, setNavMode] = useState<'folders' | 'tags' | 'tasks'>('folders');
+  const [taskFilter, setTaskFilter] = useState<'open' | 'all'>('open');
+  const [taskQuery, setTaskQuery] = useState('');
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [workspaceDraft, setWorkspaceDraft] = useState('');
@@ -464,6 +472,27 @@ function AuthenticatedShell() {
     .filter((i) => i.type === 'workspace')
     .sort((a, b) => a.title.localeCompare(b.title));
   const itemsById = buildItemMap(rootItems);
+  const unlockedTasks = useMemo(
+    () => extractUnlockedTasks(rootItems, itemsById, workspaceLocks),
+    [rootItems, itemsById, workspaceLocks],
+  );
+  const openTasksCount = useMemo(
+    () => unlockedTasks.filter((t) => !t.checked).length,
+    [unlockedTasks],
+  );
+  const filteredTasks = useMemo(() => {
+    const q = taskQuery.trim().toLowerCase();
+    return unlockedTasks.filter((t) => {
+      if (activeWorkspaceId !== 'all' && t.workspaceId !== activeWorkspaceId) return false;
+      if (taskFilter === 'open' && t.checked) return false;
+      if (!q) return true;
+      return (
+        t.text.toLowerCase().includes(q) ||
+        t.itemTitle.toLowerCase().includes(q) ||
+        t.workspaceTitle.toLowerCase().includes(q)
+      );
+    });
+  }, [unlockedTasks, activeWorkspaceId, taskFilter, taskQuery]);
   const activeItem = items.find((i) => i.id === activeId) ?? null;
   activeItemRef.current = activeItem;
   const activeTypeReg = activeItem ? host.getItemType(activeItem.type) : undefined;
@@ -642,6 +671,22 @@ function AuthenticatedShell() {
         // ignore storage errors
       }
       setNavMode('folders');
+    } catch (err) {
+      notify((err as Error).message, 'error');
+    }
+  };
+
+  const handleToggleSidebarTask = async (task: ExtractedTask) => {
+    if (task.readOnly) return;
+    const item = itemsById.get(task.itemId);
+    if (!item) return;
+    const nextContent = toggleTaskInTipTapContent(item.content, task.taskIndex, !task.checked);
+    if (!nextContent) return;
+    try {
+      await scopedHost.items.update(item.id, {
+        content: nextContent,
+        search_text: extractPlainSearchText(nextContent),
+      });
     } catch (err) {
       notify((err as Error).message, 'error');
     }
@@ -1152,6 +1197,16 @@ function AuthenticatedShell() {
                 <Icon name="tag" size={13} />
                 <span>Tags</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={navMode === 'tasks'}
+                className={`nc-seg-btn ${navMode === 'tasks' ? 'nc-seg-btn--active' : ''}`}
+                onClick={() => setNavMode('tasks')}
+              >
+                <Icon name="check" size={13} />
+                <span>Tasks{openTasksCount > 0 ? ` (${openTasksCount})` : ''}</span>
+              </button>
             </div>
             {navMode === 'folders' && (
               <button
@@ -1201,16 +1256,109 @@ function AuthenticatedShell() {
               );
             }}
           >
-            {navMode === 'tags'
-              ? `Tags (${tagHierarchy.groups.length})`
-              : activeWorkspaceId === 'all'
-                ? `My Workspace (${ownedItems.length})`
-                : `${itemsById.get(activeWorkspaceId)?.title || 'Workspace'}`}
+            {navMode === 'tasks'
+              ? `My Tasks (${openTasksCount} open)`
+              : navMode === 'tags'
+                ? `Tags (${tagHierarchy.groups.length})`
+                : activeWorkspaceId === 'all'
+                  ? `My Workspace (${ownedItems.length})`
+                  : `${itemsById.get(activeWorkspaceId)?.title || 'Workspace'}`}
           </div>
           {loading ? (
             <div className="nc-loader-wrap" style={{ minHeight: '90px', padding: '12px' }} role="status">
               <div className="nc-spinner" />
               <span>Loading workspace...</span>
+            </div>
+          ) : navMode === 'tasks' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
+              <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                <input
+                  type="search"
+                  className="nc-input"
+                  placeholder="Filter tasks or notes..."
+                  aria-label="Filter tasks"
+                  value={taskQuery}
+                  onChange={(e) => setTaskQuery(e.target.value)}
+                  style={{ flex: 1, minWidth: 0, fontSize: '12px', padding: '6px 8px' }}
+                />
+                <button
+                  type="button"
+                  className="nc-btn"
+                  style={{ padding: '5px 8px', fontSize: '11px' }}
+                  onClick={() => setTaskFilter((f) => (f === 'open' ? 'all' : 'open'))}
+                >
+                  {taskFilter === 'open' ? 'Open' : 'All'}
+                </button>
+              </div>
+              {filteredTasks.length === 0 ? (
+                <div style={{ color: 'var(--nc-text-muted)', padding: '6px 4px', fontSize: '13px' }}>
+                  {unlockedTasks.length === 0
+                    ? 'No checklist tasks in unlocked notes.'
+                    : 'No matching tasks.'}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  {filteredTasks.map((task) => (
+                    <div
+                      key={`${task.itemId}:${task.taskIndex}`}
+                      className="nc-nav-item"
+                      style={{
+                        alignItems: 'flex-start',
+                        gap: '8px',
+                        padding: '7px 8px',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={task.checked}
+                        disabled={task.readOnly}
+                        aria-label={`Toggle task ${task.text}`}
+                        onChange={() => void handleToggleSidebarTask(task)}
+                        style={{ marginTop: '2px', accentColor: 'var(--nc-accent)' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveId(task.itemId);
+                          setLeftDrawerOpen(false);
+                        }}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'inherit',
+                          textAlign: 'left',
+                          padding: 0,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontSize: '13px',
+                            textDecoration: task.checked ? 'line-through' : 'none',
+                            opacity: task.checked ? 0.65 : 1,
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {task.text}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '11px',
+                            color: 'var(--nc-text-muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {task.itemTitle} · {task.workspaceTitle}
+                        </div>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : navMode === 'folders' ? (
             workspaceTree.length === 0 ? (

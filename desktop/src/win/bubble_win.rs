@@ -1,6 +1,6 @@
 use crate::win::tray::{
-    WM_APP_BUBBLE_CLICK_HUB, WM_APP_BUBBLE_CLICK_NOTE, WM_APP_BUBBLE_CLOSE_NOTE,
-    WM_APP_BUBBLE_CONTEXT, WM_APP_BUBBLE_HIDE_DOCK, WM_APP_BUBBLE_MOVED,
+    WM_APP_BUBBLE_CLICK_HUB, WM_APP_BUBBLE_CLICK_MANAGE, WM_APP_BUBBLE_CLICK_NOTE,
+    WM_APP_BUBBLE_CLOSE_NOTE, WM_APP_BUBBLE_CONTEXT, WM_APP_BUBBLE_HIDE_DOCK, WM_APP_BUBBLE_MOVED,
 };
 use crate::win::{create_title_font, create_ui_font, utf16};
 use std::sync::Once;
@@ -48,12 +48,12 @@ const GHOST_SIZE: i32 = 54;
 struct BubbleState {
     tray_hwnd: HWND,
     anchor_y: i32,
+    anchor_left: bool,
     locked_count: usize,
     widget_visible: bool,
+    panel_visible: bool,
     entries: Vec<BubbleEntry>,
-    hovered_slot: Option<usize>, // 0..entries.len()-1 = note bubbles, entries.len() = hub bubble
-    hovered_close: Option<usize>,
-    close_slot_down: Option<usize>,
+    hovered_slot: Option<usize>, // 0..len-1 = notes, len = '+' notes panel, len+1 = 'N' hub
     dragging: bool,
     drag_moved: bool,
     drag_start_cursor: POINT,
@@ -147,7 +147,7 @@ pub fn get_work_area() -> RECT {
 }
 
 fn dock_height(entry_count: usize) -> i32 {
-    let total_circles = entry_count.min(MAX_NOTE_BUBBLES) + 1;
+    let total_circles = entry_count.min(MAX_NOTE_BUBBLES) + 2;
     (total_circles as i32) * BUBBLE_PITCH + 12
 }
 
@@ -177,8 +177,10 @@ fn bubble_monogram(title: &str) -> String {
 pub fn create_bubble_dock(
     tray_hwnd: HWND,
     anchor_y: i32,
+    anchor_left: bool,
     locked_count: usize,
     widget_visible: bool,
+    panel_visible: bool,
     entries: Vec<BubbleEntry>,
 ) -> HWND {
     unsafe {
@@ -188,7 +190,7 @@ pub fn create_bubble_dock(
         let trimmed: Vec<BubbleEntry> = entries.into_iter().take(MAX_NOTE_BUBBLES).collect();
         let h = dock_height(trimmed.len());
         let clamped_y = anchor_y.clamp(work.top + 12, (work.bottom - h - 12).max(work.top + 12));
-        let x = work.right - DOCK_W - 6;
+        let x = dock_x(&work, anchor_left);
 
         let cls = utf16(BUBBLE_CLASS);
         let title = utf16("NoteCraft Bubbles");
@@ -210,12 +212,12 @@ pub fn create_bubble_dock(
         let state = Box::new(BubbleState {
             tray_hwnd,
             anchor_y: clamped_y,
+            anchor_left,
             locked_count,
             widget_visible,
+            panel_visible,
             entries: trimmed,
             hovered_slot: None,
-            hovered_close: None,
-            close_slot_down: None,
             dragging: false,
             drag_moved: false,
             drag_start_cursor: POINT { x: 0, y: 0 },
@@ -241,8 +243,10 @@ pub fn create_bubble_dock(
 pub unsafe fn update_bubble_dock(
     hwnd: HWND,
     visible: bool,
+    anchor_left: bool,
     locked_count: usize,
     widget_visible: bool,
+    panel_visible: bool,
     entries: Vec<BubbleEntry>,
 ) {
     if hwnd.is_null() {
@@ -257,8 +261,10 @@ pub unsafe fn update_bubble_dock(
         return;
     }
     let st = &mut *ptr;
+    st.anchor_left = anchor_left;
     st.locked_count = locked_count;
     st.widget_visible = widget_visible;
+    st.panel_visible = panel_visible;
     st.entries = entries.into_iter().take(MAX_NOTE_BUBBLES).collect();
 
     let work = get_work_area();
@@ -267,7 +273,7 @@ pub unsafe fn update_bubble_dock(
         .anchor_y
         .clamp(work.top + 12, (work.bottom - h - 12).max(work.top + 12));
     st.anchor_y = clamped_y;
-    let x = work.right - DOCK_W - 6;
+    let x = dock_x(&work, st.anchor_left);
 
     SetWindowPos(
         hwnd,
@@ -280,6 +286,73 @@ pub unsafe fn update_bubble_dock(
     );
     ShowWindow(hwnd, SW_SHOW);
     render_bubble_dock(hwnd, st);
+}
+
+fn dock_x(work: &RECT, anchor_left: bool) -> i32 {
+    if anchor_left {
+        work.left + 6
+    } else {
+        work.right - DOCK_W - 6
+    }
+}
+
+fn circle_origin_x(anchor_left: bool) -> i32 {
+    if anchor_left {
+        6
+    } else {
+        DOCK_W - BUBBLE_DIAM - 6
+    }
+}
+
+fn pill_x_bounds(circle_x: i32, anchor_left: bool) -> (i32, i32) {
+    if anchor_left {
+        (circle_x + BUBBLE_DIAM + 10, DOCK_W - 8)
+    } else {
+        (8, circle_x - 10)
+    }
+}
+
+unsafe fn draw_hover_pill(
+    mem_dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    pixels: &mut [u8],
+    size: (i32, i32),
+    cy_top: i32,
+    anchor_left: bool,
+    font_tip: HFONT,
+    label: &str,
+) {
+    let circle_x = circle_origin_x(anchor_left);
+    let (pill_left, pill_right) = pill_x_bounds(circle_x, anchor_left);
+    let pill_top = cy_top + 7;
+    let pill_bottom = cy_top + BUBBLE_DIAM - 7;
+    fill_rect_rgb(
+        pixels,
+        size,
+        RECT {
+            left: pill_left,
+            top: pill_top,
+            right: pill_right,
+            bottom: pill_bottom,
+        },
+        [0x2D, 0x33, 0x30],
+    );
+    let old_tf = SelectObject(mem_dc, font_tip as _);
+    SetTextColor(mem_dc, crate::win::COLOR_TEXT);
+    let mut tip_rc = RECT {
+        left: pill_left + 12,
+        top: pill_top,
+        right: pill_right - 10,
+        bottom: pill_bottom,
+    };
+    let tip_w = utf16(label);
+    DrawTextW(
+        mem_dc,
+        tip_w.as_ptr(),
+        -1,
+        &mut tip_rc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+    SelectObject(mem_dc, old_tf);
 }
 
 unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
@@ -325,7 +398,7 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
 
     SetBkMode(mem_dc, TRANSPARENT as i32);
 
-    let circle_x = w - BUBBLE_DIAM - 6;
+    let circle_x = circle_origin_x(st.anchor_left);
     let note_count = st.entries.len();
 
     // Draw note bubble monograms + optional hover tooltip label
@@ -340,7 +413,6 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
                 crate::win::COLOR_TEXT
             },
         );
-        // When expanded, fill text box background with sage green before GDI text draw
         if entry.is_expanded {
             fill_rect_rgb(
                 pixels,
@@ -371,87 +443,85 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
         SelectObject(mem_dc, old_f);
 
         if st.hovered_slot == Some(idx) {
-            let pill_left = 8;
-            let pill_right = circle_x - 10;
-            let pill_top = cy_top + 7;
-            let pill_bottom = cy_top + BUBBLE_DIAM - 7;
-            let close_hot = st.hovered_close == Some(idx);
-            fill_rect_rgb(
-                pixels,
-                (w, h),
-                RECT {
-                    left: pill_left,
-                    top: pill_top,
-                    right: pill_right,
-                    bottom: pill_bottom,
-                },
-                [0x2D, 0x33, 0x30],
-            );
-            fill_rect_rgb(
-                pixels,
-                (w, h),
-                RECT {
-                    left: pill_left + 4,
-                    top: pill_top + 6,
-                    right: pill_left + 26,
-                    bottom: pill_bottom - 6,
-                },
-                if close_hot {
-                    [0xDC, 0x8A, 0x82]
-                } else {
-                    [0x35, 0x23, 0x22]
-                },
-            );
-            let old_tf = SelectObject(mem_dc, st.font_tip as _);
-            SetTextColor(
-                mem_dc,
-                if close_hot {
-                    crate::win::COLOR_ACCENT_CONTRAST
-                } else {
-                    crate::win::COLOR_DANGER
-                },
-            );
-            let mut close_rc = RECT {
-                left: pill_left + 4,
-                top: pill_top + 5,
-                right: pill_left + 26,
-                bottom: pill_bottom - 5,
-            };
-            let close_w = utf16("×");
-            DrawTextW(
-                mem_dc,
-                close_w.as_ptr(),
-                -1,
-                &mut close_rc,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-
-            SetTextColor(mem_dc, crate::win::COLOR_TEXT);
             let tip_label = if entry.workspace_title.is_empty() {
                 entry.title.clone()
             } else {
                 format!("{} · {}", entry.title, entry.workspace_title)
             };
-            let mut tip_rc = RECT {
-                left: pill_left + 32,
-                top: pill_top,
-                right: pill_right - 10,
-                bottom: pill_bottom,
-            };
-            let tip_w = utf16(&tip_label);
-            DrawTextW(
+            draw_hover_pill(
                 mem_dc,
-                tip_w.as_ptr(),
-                -1,
-                &mut tip_rc,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                pixels,
+                (w, h),
+                cy_top,
+                st.anchor_left,
+                st.font_tip,
+                &tip_label,
             );
-            SelectObject(mem_dc, old_tf);
         }
     }
 
+    // Draw '+' Open/Close Notes manager bubble directly above Hub
+    let plus_idx = note_count;
+    let plus_top = 6 + (plus_idx as i32) * BUBBLE_PITCH;
+    fill_rect_rgb(
+        pixels,
+        (w, h),
+        RECT {
+            left: circle_x,
+            top: plus_top,
+            right: circle_x + BUBBLE_DIAM,
+            bottom: plus_top + BUBBLE_DIAM,
+        },
+        if st.panel_visible {
+            [0x84, 0xAC, 0x97]
+        } else {
+            [0x24, 0x29, 0x26]
+        },
+    );
+    let old_pf = SelectObject(mem_dc, st.font_mono as _);
+    SetTextColor(
+        mem_dc,
+        if st.panel_visible {
+            crate::win::COLOR_ACCENT_CONTRAST
+        } else {
+            crate::win::COLOR_ACCENT
+        },
+    );
+    let mut plus_rc = RECT {
+        left: circle_x,
+        top: plus_top,
+        right: circle_x + BUBBLE_DIAM,
+        bottom: plus_top + BUBBLE_DIAM,
+    };
+    let plus_txt = utf16("+");
+    DrawTextW(
+        mem_dc,
+        plus_txt.as_ptr(),
+        -1,
+        &mut plus_rc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+    SelectObject(mem_dc, old_pf);
+
+    if st.hovered_slot == Some(plus_idx) {
+        let label = if st.panel_visible {
+            "Notes · Hide Browser"
+        } else {
+            "Notes · Open / Close"
+        };
+        draw_hover_pill(
+            mem_dc,
+            pixels,
+            (w, h),
+            plus_top,
+            st.anchor_left,
+            st.font_tip,
+            label,
+        );
+    }
+
     // Draw master NoteCraft Hub bubble at bottom of stack
-    let hub_idx = note_count;
+    let hub_idx = note_count + 1;
     let hub_top = 6 + (hub_idx as i32) * BUBBLE_PITCH;
     fill_rect_rgb(
         pixels,
@@ -494,87 +564,26 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
     SelectObject(mem_dc, old_hf);
 
     if st.hovered_slot == Some(hub_idx) {
-        let pill_left = 8;
-        let pill_right = circle_x - 10;
-        let pill_top = hub_top + 7;
-        let pill_bottom = hub_top + BUBBLE_DIAM - 7;
-        let close_hot = st.hovered_close == Some(hub_idx);
-        fill_rect_rgb(
-            pixels,
-            (w, h),
-            RECT {
-                left: pill_left,
-                top: pill_top,
-                right: pill_right,
-                bottom: pill_bottom,
-            },
-            [0x2D, 0x33, 0x30],
-        );
-        fill_rect_rgb(
-            pixels,
-            (w, h),
-            RECT {
-                left: pill_left + 4,
-                top: pill_top + 6,
-                right: pill_left + 26,
-                bottom: pill_bottom - 6,
-            },
-            if close_hot {
-                [0xDC, 0x8A, 0x82]
-            } else {
-                [0x35, 0x23, 0x22]
-            },
-        );
-        let old_tf = SelectObject(mem_dc, st.font_tip as _);
-        SetTextColor(
-            mem_dc,
-            if close_hot {
-                crate::win::COLOR_ACCENT_CONTRAST
-            } else {
-                crate::win::COLOR_DANGER
-            },
-        );
-        let mut close_rc = RECT {
-            left: pill_left + 4,
-            top: pill_top + 5,
-            right: pill_left + 26,
-            bottom: pill_bottom - 5,
-        };
-        let close_w = utf16("×");
-        DrawTextW(
-            mem_dc,
-            close_w.as_ptr(),
-            -1,
-            &mut close_rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        SetTextColor(mem_dc, crate::win::COLOR_TEXT);
         let label = if st.widget_visible {
             "NoteCraft · Hide Widget"
         } else {
             "NoteCraft · Open Widget"
         };
-        let mut tip_rc = RECT {
-            left: pill_left + 32,
-            top: pill_top,
-            right: pill_right - 10,
-            bottom: pill_bottom,
-        };
-        let tip_w = utf16(label);
-        DrawTextW(
+        draw_hover_pill(
             mem_dc,
-            tip_w.as_ptr(),
-            -1,
-            &mut tip_rc,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            pixels,
+            (w, h),
+            hub_top,
+            st.anchor_left,
+            st.font_tip,
+            label,
         );
-        SelectObject(mem_dc, old_tf);
     }
 
     // Apply smooth SDF alpha mask, rings, status dots, and soft shadows per pixel
     let center_x = (circle_x as f32) + (BUBBLE_DIAM as f32) * 0.5;
     let radius = (BUBBLE_DIAM as f32) * 0.5 - 2.0;
+    let (pill_left, pill_right) = pill_x_bounds(circle_x, st.anchor_left);
 
     for y in 0..h {
         for x in 0..w {
@@ -588,25 +597,29 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
             let mut out_g: f32 = orig_g as f32;
             let mut out_b: f32 = orig_b as f32;
 
-            // Check each circle slot (note bubbles + hub bubble)
+            // Check each circle slot (note bubbles + '+' manager bubble + 'N' hub bubble)
             let slot_idx = ((y - 6).max(0) / BUBBLE_PITCH) as usize;
-            if slot_idx <= note_count {
+            if slot_idx <= hub_idx {
                 let cy_top = 6 + (slot_idx as i32) * BUBBLE_PITCH;
                 let center_y = (cy_top as f32) + (BUBBLE_DIAM as f32) * 0.5;
                 let dx = (x as f32) - center_x;
                 let dy = (y as f32) - center_y;
                 let dist = (dx * dx + dy * dy).sqrt();
                 let is_hovered = st.hovered_slot == Some(slot_idx);
-                let is_hub = slot_idx == note_count;
+                let is_plus = slot_idx == plus_idx;
+                let is_hub = slot_idx == hub_idx;
 
                 if dist <= radius + 3.5 {
                     if dist <= radius - 1.5 {
                         out_a = 248.0;
                     } else if dist <= radius + 0.5 {
-                        // Crisp 2px border ring: sage #84AC97 when hovered/active, #49534E muted otherwise
                         let (br, bg, bb) = if is_hub && st.locked_count > 0 {
                             (0xDC_u8, 0x8A_u8, 0x82_u8)
-                        } else if is_hovered || is_hub || st.entries.get(slot_idx).is_some_and(|e| e.is_expanded) {
+                        } else if is_hovered
+                            || is_plus
+                            || is_hub
+                            || st.entries.get(slot_idx).is_some_and(|e| e.is_expanded)
+                        {
                             (0x84, 0xAC, 0x97)
                         } else {
                             (0x49, 0x53, 0x4E)
@@ -617,7 +630,6 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
                         out_b = bb as f32;
                         out_a = (250.0 * blend.clamp(0.0, 1.0)).max(85.0);
                     } else {
-                        // Soft outer drop shadow
                         let sh = 1.0 - (dist - (radius + 0.5)) / 3.0;
                         out_r = 10.0;
                         out_g = 12.0;
@@ -632,13 +644,15 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
                 let dot_d = (dot_dx * dot_dx + dot_dy * dot_dy).sqrt();
                 let show_dot = if is_hub {
                     st.locked_count > 0 || !st.entries.is_empty()
+                } else if is_plus {
+                    st.panel_visible
                 } else {
                     st.entries.get(slot_idx).is_some_and(|e| e.dirty || e.is_expanded)
                 };
                 if show_dot && dot_d <= 5.5 {
                     let (dr, dg, db) = if is_hub && st.locked_count > 0 {
                         (0xDC_u8, 0x8A_u8, 0x82_u8)
-                    } else if !is_hub && st.entries.get(slot_idx).is_some_and(|e| e.dirty) {
+                    } else if !is_hub && !is_plus && st.entries.get(slot_idx).is_some_and(|e| e.dirty) {
                         (0xD4_u8, 0xA3_u8, 0x59_u8)
                     } else {
                         (0x84_u8, 0xAC_u8, 0x97_u8)
@@ -656,12 +670,12 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
                     }
                 }
 
-                // Hover tooltip pill mask on left of hovered circle
-                if is_hovered && x >= 8 && x <= circle_x - 10 {
+                // Hover tooltip pill mask beside hovered circle
+                if is_hovered && x >= pill_left && x <= pill_right {
                     let pill_top = cy_top + 7;
                     let pill_bottom = cy_top + BUBBLE_DIAM - 7;
                     if y >= pill_top && y <= pill_bottom {
-                        let on_border = x == 8 || x == circle_x - 10 || y == pill_top || y == pill_bottom;
+                        let on_border = x == pill_left || x == pill_right || y == pill_top || y == pill_bottom;
                         if on_border {
                             out_r = 0x49 as f32;
                             out_g = 0x53 as f32;
@@ -683,7 +697,7 @@ unsafe fn render_bubble_dock(hwnd: HWND, st: &BubbleState) {
 
     let work = get_work_area();
     let dst_pt = POINT {
-        x: work.right - DOCK_W - 6,
+        x: dock_x(&work, st.anchor_left),
         y: st.anchor_y,
     };
     let src_pt = POINT { x: 0, y: 0 };
@@ -725,25 +739,13 @@ fn fill_rect_rgb(pixels: &mut [u8], size: (i32, i32), rect: RECT, rgb: [u8; 3]) 
 }
 
 fn hit_test_circle(st: &BubbleState, local_x: i32, local_y: i32) -> Option<usize> {
-    let circle_x = DOCK_W - BUBBLE_DIAM - 6;
+    let circle_x = circle_origin_x(st.anchor_left);
     if local_x < circle_x - 4 || local_x > circle_x + BUBBLE_DIAM + 4 {
         return None;
     }
     let idx = ((local_y - 6) / BUBBLE_PITCH).max(0) as usize;
-    if idx <= st.entries.len() {
+    if idx <= st.entries.len() + 1 {
         Some(idx)
-    } else {
-        None
-    }
-}
-
-fn hit_test_close_badge(st: &BubbleState, local_x: i32, local_y: i32) -> Option<usize> {
-    let hovered = st.hovered_slot?;
-    let cy_top = 6 + (hovered as i32) * BUBBLE_PITCH;
-    let pill_top = cy_top + 7;
-    let pill_bottom = cy_top + BUBBLE_DIAM - 7;
-    if (10..=36).contains(&local_x) && (pill_top..=pill_bottom).contains(&local_y) {
-        Some(hovered)
     } else {
         None
     }
@@ -1001,6 +1003,7 @@ unsafe fn update_drag_ghost_window(st: &mut BubbleState, cur: POINT, highlighted
     );
     let label = match st.drag_slot {
         Some(idx) if idx < st.entries.len() => bubble_monogram(&st.entries[idx].title),
+        Some(idx) if idx == st.entries.len() => "+".to_string(),
         _ => "N".to_string(),
     };
     let mut rc = RECT {
@@ -1085,7 +1088,7 @@ unsafe fn post_close_for_slot(st: &BubbleState, idx: usize) {
             0,
             Box::into_raw(Box::new(id)) as isize,
         );
-    } else if idx == st.entries.len() {
+    } else if idx <= st.entries.len() + 1 {
         PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_HIDE_DOCK, 0, 0);
     }
 }
@@ -1117,7 +1120,7 @@ unsafe extern "system" fn bubble_wnd_proc(
                             let h = dock_height(st.entries.len());
                             st.anchor_y = (st.drag_start_y + dy)
                                 .clamp(work.top + 12, (work.bottom - h - 12).max(work.top + 12));
-                            let x = work.right - DOCK_W - 6;
+                            let x = dock_x(&work, st.anchor_left);
                             SetWindowPos(hwnd, HWND_TOPMOST, x, st.anchor_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                         }
                         let (tcx, tcy) = close_target_center(&work);
@@ -1133,15 +1136,9 @@ unsafe extern "system" fn bubble_wnd_proc(
                     return 0;
                 }
 
-                let next_close = hit_test_close_badge(st, lx, ly);
-                let next_slot = if next_close.is_some() {
-                    st.hovered_slot
-                } else {
-                    hit_test_circle(st, lx, ly)
-                };
-                if next_slot != st.hovered_slot || next_close != st.hovered_close {
+                let next_slot = hit_test_circle(st, lx, ly);
+                if next_slot != st.hovered_slot {
                     st.hovered_slot = next_slot;
-                    st.hovered_close = next_close;
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                         dwFlags: TME_LEAVE,
@@ -1157,9 +1154,8 @@ unsafe extern "system" fn bubble_wnd_proc(
         windows_sys::Win32::UI::Controls::WM_MOUSELEAVE => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
-                if st.hovered_slot.is_some() || st.hovered_close.is_some() {
+                if st.hovered_slot.is_some() {
                     st.hovered_slot = None;
-                    st.hovered_close = None;
                     render_bubble_dock(hwnd, st);
                 }
             }
@@ -1170,12 +1166,6 @@ unsafe extern "system" fn bubble_wnd_proc(
                 let st = &mut *ptr;
                 let lx = (lparam & 0xFFFF) as i16 as i32;
                 let ly = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                if let Some(cidx) = hit_test_close_badge(st, lx, ly) {
-                    st.close_slot_down = Some(cidx);
-                    st.dragging = false;
-                    return 0;
-                }
-                st.close_slot_down = None;
                 st.drag_slot = hit_test_circle(st, lx, ly);
                 st.dragging = st.drag_slot.is_some();
                 st.drag_moved = false;
@@ -1191,14 +1181,6 @@ unsafe extern "system" fn bubble_wnd_proc(
         WM_LBUTTONUP => {
             if !ptr.is_null() {
                 let st = &mut *ptr;
-                let lx = (lparam & 0xFFFF) as i16 as i32;
-                let ly = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-                if let Some(cidx) = st.close_slot_down.take() {
-                    if hit_test_close_badge(st, lx, ly) == Some(cidx) {
-                        post_close_for_slot(st, cidx);
-                    }
-                    return 0;
-                }
                 if st.dragging {
                     ReleaseCapture();
                 }
@@ -1216,12 +1198,29 @@ unsafe extern "system" fn bubble_wnd_proc(
                             post_close_for_slot(st, idx);
                         }
                     } else {
-                        PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_MOVED, 0, st.anchor_y as isize);
+                        let mut cur = POINT { x: 0, y: 0 };
+                        GetCursorPos(&mut cur);
+                        let work = get_work_area();
+                        let next_left = cur.x < (work.left + work.right) / 2;
+                        if next_left != st.anchor_left {
+                            st.anchor_left = next_left;
+                            let x = dock_x(&work, st.anchor_left);
+                            SetWindowPos(hwnd, HWND_TOPMOST, x, st.anchor_y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                            render_bubble_dock(hwnd, st);
+                        }
+                        PostMessageW(
+                            st.tray_hwnd,
+                            WM_APP_BUBBLE_MOVED,
+                            if st.anchor_left { 1 } else { 0 },
+                            st.anchor_y as isize,
+                        );
                     }
                     return 0;
                 }
                 if let Some(idx) = slot {
                     if idx == st.entries.len() {
+                        PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_CLICK_MANAGE, 0, 0);
+                    } else if idx == st.entries.len() + 1 {
                         PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_CLICK_HUB, 0, 0);
                     } else if let Some(entry) = st.entries.get(idx) {
                         PostMessageW(
@@ -1258,6 +1257,8 @@ unsafe extern "system" fn bubble_wnd_proc(
                             0,
                             Box::into_raw(Box::new(id)) as isize,
                         );
+                    } else if idx == st.entries.len() {
+                        PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_CLICK_MANAGE, 0, 0);
                     } else {
                         PostMessageW(st.tray_hwnd, WM_APP_BUBBLE_CONTEXT, 0, 0);
                     }

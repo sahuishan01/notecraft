@@ -11,6 +11,10 @@ pub struct StickyWindowConfig {
     pub height: i32,
     #[serde(default = "default_true")]
     pub always_on_top: bool,
+    #[serde(default = "default_opacity")]
+    pub opacity_pct: u8,
+    #[serde(default)]
+    pub compact_chrome: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,6 +63,14 @@ pub struct DesktopConfig {
     pub bubbles_enabled: bool,
     #[serde(default = "default_bubble_y")]
     pub bubble_anchor_y: i32,
+    #[serde(default = "default_right_side")]
+    pub bubble_anchor_side: String,
+    #[serde(default = "default_panel_w")]
+    pub bubble_panel_width: i32,
+    #[serde(default = "default_panel_h")]
+    pub bubble_panel_height: i32,
+    #[serde(default = "default_true")]
+    pub hotkeys_enabled: bool,
     #[serde(default)]
     pub compacted_note_ids: Vec<String>,
     #[serde(default)]
@@ -78,6 +90,10 @@ impl Default for DesktopConfig {
             last_workspace_id: None,
             bubbles_enabled: true,
             bubble_anchor_y: default_bubble_y(),
+            bubble_anchor_side: default_right_side(),
+            bubble_panel_width: default_panel_w(),
+            bubble_panel_height: default_panel_h(),
+            hotkeys_enabled: true,
             compacted_note_ids: Vec::new(),
             opened_note_ids: Vec::new(),
             widget: WidgetConfig::default(),
@@ -88,6 +104,22 @@ impl Default for DesktopConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_opacity() -> u8 {
+    100
+}
+
+fn default_right_side() -> String {
+    "right".to_string()
+}
+
+fn default_panel_w() -> i32 {
+    340
+}
+
+fn default_panel_h() -> i32 {
+    420
 }
 
 fn default_server_url() -> String {
@@ -268,6 +300,8 @@ mod tests {
                 width: 300,
                 height: 320,
                 always_on_top: true,
+                opacity_pct: 85,
+                compact_chrome: true,
             },
         );
         save_config_to(&path, &cfg).unwrap();

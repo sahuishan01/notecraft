@@ -1109,4 +1109,159 @@ describe('Shell & AuthGate responsive UI', () => {
 
     delete (window as Window).NoteCraftAndroid;
   });
+
+  it('lists and toggles unlocked tasks in the sidebar My Tasks tab', async () => {
+    const patchBodies: Array<Record<string, unknown>> = [];
+    const serverItems = [
+      {
+        id: 'ws-work',
+        type: 'workspace',
+        title: 'Work',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 0,
+        is_archived: false,
+        created_at: 1,
+        updated_at: 1,
+      },
+      {
+        id: 'ws-priv',
+        type: 'workspace',
+        title: 'Private',
+        parent_id: null,
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {},
+        search_text: '',
+        sort_order: 1,
+        is_archived: false,
+        created_at: 1,
+        updated_at: 1,
+      },
+      {
+        id: 'n-open',
+        type: 'note',
+        title: 'Launch Checklist',
+        parent_id: 'ws-work',
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'taskList',
+              content: [
+                {
+                  type: 'taskItem',
+                  attrs: { checked: false },
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Verify OTA feed' }] }],
+                },
+              ],
+            },
+          ],
+        },
+        search_text: 'Verify OTA feed',
+        sort_order: 2,
+        is_archived: false,
+        created_at: 2,
+        updated_at: 2,
+      },
+      {
+        id: 'n-hidden',
+        type: 'note',
+        title: 'Vault',
+        parent_id: 'ws-priv',
+        owner_id: 'u1',
+        owner_username: 'admin',
+        access_role: 'owner',
+        properties: {},
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'taskList',
+              content: [
+                {
+                  type: 'taskItem',
+                  attrs: { checked: false },
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Secret todo' }] }],
+                },
+              ],
+            },
+          ],
+        },
+        search_text: 'Secret todo',
+        sort_order: 3,
+        is_archived: false,
+        created_at: 3,
+        updated_at: 3,
+      },
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            needs_setup: false,
+            user: {
+              id: 'u1',
+              username: 'admin',
+              role: 'admin',
+              is_active: true,
+              quota_bytes: 524288000,
+              used_bytes: 100,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === '/api/v1/items') {
+        return new Response(JSON.stringify(serverItems), { status: 200 });
+      }
+      if (url === '/api/v1/items/n-open' && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>;
+        patchBodies.push(body);
+        return new Response(JSON.stringify({ ...serverItems[2], ...body }), { status: 200 });
+      }
+      if (url === '/api/v1/workspaces/locks') {
+        return new Response(
+          JSON.stringify([
+            {
+              workspace_id: 'ws-priv',
+              title: 'Private',
+              is_locked: true,
+              is_unlocked: false,
+              is_owner: true,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    render(<Shell />);
+    await waitFor(() => expect(screen.getAllByText('Launch Checklist').length).toBeGreaterThan(0));
+
+    fireEvent.click(screen.getByRole('tab', { name: /Tasks/i }));
+    await waitFor(() => {
+      expect(screen.getByText('My Tasks (1 open)')).toBeTruthy();
+      expect(screen.getAllByText('Verify OTA feed').length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.queryByText('Secret todo')).toBeNull();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Toggle task Verify OTA feed' }));
+    await waitFor(() => expect(patchBodies).toHaveLength(1));
+  });
 });

@@ -1,6 +1,6 @@
 [package]
 name = "notecraft-desktop"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Ultra-minimal pure Win32 NoteCraft desktop companion with tray, desktop widgets, always-on-top sticky pads, and workspace locks"
 license = "MIT"

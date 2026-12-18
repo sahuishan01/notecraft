@@ -5,12 +5,12 @@ use crate::win::theme::{
 };
 use crate::win::tray::{
     WM_APP_HIDE_WIDGET, WM_APP_SWITCH_WORKSPACE, WM_APP_TOGGLE_WIDGET_TOP,
-    WM_APP_WIDGET_ACTION, WM_APP_WIDGET_COMPACT, WM_APP_WIDGET_MOVED,
+    WM_APP_WIDGET_ACTION, WM_APP_WIDGET_COMPACT, WM_APP_WIDGET_LAYOUT_CHANGED,
 };
 use crate::win::{
-    create_title_font, create_ui_font, enable_dark_chrome, set_always_on_top, set_hwnd_text,
-    utf16, COLOR_ACCENT_SOFT, COLOR_BG, COLOR_BORDER, COLOR_MUTED, COLOR_SURFACE,
-    COLOR_SURFACE_2, COLOR_TEXT, COLOR_WARN,
+    create_title_font, create_ui_font, draw_resize_grip, edge_resize_hit_test, enable_dark_chrome,
+    handle_min_track_info, set_always_on_top, set_hwnd_text, utf16, COLOR_ACCENT_SOFT, COLOR_BG,
+    COLOR_BORDER, COLOR_MUTED, COLOR_SURFACE, COLOR_SURFACE_2, COLOR_TEXT, COLOR_WARN,
 };
 use std::sync::Once;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -22,10 +22,11 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
-    GetWindowRect, LoadCursorW, PostMessageW, RegisterClassExW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWLP_USERDATA, HTCAPTION, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    SW_SHOW, WM_COMMAND, WM_DESTROY, WM_DRAWITEM, WM_EXITSIZEMOVE, WM_NCHITTEST, WM_PAINT,
-    WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowRect, LoadCursorW, MoveWindow, PostMessageW, RegisterClassExW, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, GWLP_USERDATA, HTCAPTION, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SW_SHOW, WM_COMMAND, WM_DESTROY, WM_DRAWITEM, WM_EXITSIZEMOVE,
+    WM_GETMINMAXINFO, WM_NCHITTEST, WM_PAINT, WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
 };
 
 static REGISTER_WIDGET: Once = Once::new();
@@ -41,6 +42,13 @@ const BTN_BUBBLE: usize = 202;
 const BTN_HIDE: usize = 203;
 const BTN_SWITCH_WS: usize = 204;
 
+pub struct WidgetLayoutUpdate {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 struct WidgetState {
     tray_hwnd: HWND,
     always_on_top: bool,
@@ -52,6 +60,9 @@ struct WidgetState {
     actions: Vec<String>,
     action_buttons: Vec<(usize, HWND)>,
     btn_pin: HWND,
+    btn_bubble: HWND,
+    btn_hide: HWND,
+    btn_switch_ws: HWND,
     bg_brush: HBRUSH,
     surface_brush: HBRUSH,
     font_title: HFONT,
@@ -140,14 +151,14 @@ pub fn create_or_show_widget(
         };
         let cls = utf16(WIDGET_CLASS);
         let title = utf16("NoteCraft Widget");
-        let w = cfg.width.max(304);
-        let h = compute_widget_height(cfg.actions.len());
+        let w = cfg.width.max(280);
+        let h = cfg.height.max(compute_widget_height(cfg.actions.len())).max(220);
 
         let hwnd = CreateWindowExW(
             ex_style,
             cls.as_ptr(),
             title.as_ptr(),
-            WS_POPUP | WS_CLIPCHILDREN,
+            WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             cfg.x,
             cfg.y,
             w,
@@ -181,7 +192,7 @@ pub fn create_or_show_widget(
             COLOR_SURFACE,
         );
 
-        let _btn_bubble = create_modern_pill_button(
+        let btn_bubble = create_modern_pill_button(
             hwnd,
             BTN_BUBBLE,
             "o",
@@ -196,7 +207,7 @@ pub fn create_or_show_widget(
             COLOR_SURFACE,
         );
 
-        let _btn_hide = create_modern_pill_button(
+        let btn_hide = create_modern_pill_button(
             hwnd,
             BTN_HIDE,
             "x",
@@ -211,7 +222,7 @@ pub fn create_or_show_widget(
             COLOR_SURFACE,
         );
 
-        let _btn_switch_ws = create_modern_pill_button(
+        let btn_switch_ws = create_modern_pill_button(
             hwnd,
             BTN_SWITCH_WS,
             "Switch",
@@ -237,6 +248,9 @@ pub fn create_or_show_widget(
             actions: cfg.actions.clone(),
             action_buttons: Vec::new(),
             btn_pin,
+            btn_bubble,
+            btn_hide,
+            btn_switch_ws,
             bg_brush,
             surface_brush,
             font_title,
@@ -294,20 +308,57 @@ pub unsafe fn update_widget(
 
     if state.actions != cfg.actions {
         state.actions = cfg.actions.clone();
-        let w = cfg.width.max(304);
-        let h = compute_widget_height(cfg.actions.len());
+        let mut wr = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetWindowRect(hwnd, &mut wr);
+        let cur_w = (wr.right - wr.left).max(cfg.width).max(280);
+        let min_h = compute_widget_height(cfg.actions.len());
+        let cur_h = (wr.bottom - wr.top).max(min_h);
         SetWindowPos(
             hwnd,
             std::ptr::null_mut(),
             0,
             0,
-            w,
-            h,
+            cur_w,
+            cur_h,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
         rebuild_action_buttons(hwnd, state);
     }
     InvalidateRect(hwnd, std::ptr::null(), 1);
+}
+
+unsafe fn layout_widget_children(hwnd: HWND, state: &WidgetState) {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    GetClientRect(hwnd, &mut rc);
+    let w = (rc.right - rc.left).max(260);
+    let h = (rc.bottom - rc.top).max(190);
+
+    MoveWindow(state.btn_pin, w - 120, 8, 44, 24, 1);
+    MoveWindow(state.btn_bubble, w - 70, 8, 28, 24, 1);
+    MoveWindow(state.btn_hide, w - 36, 8, 26, 24, 1);
+    MoveWindow(state.btn_switch_ws, w - 78, 49, 64, 24, 1);
+
+    let count = state.action_buttons.len().max(1) as i32;
+    let avail_h = (h - 88 - 32).max(count * 32);
+    let step = (avail_h / count).clamp(34, 48);
+    let btn_h = (step - 6).clamp(28, 40);
+    let mut y = 88;
+    for (_, btn) in &state.action_buttons {
+        if !btn.is_null() {
+            MoveWindow(*btn, 14, y, (w - 28).max(120), btn_h, 1);
+            y += step;
+        }
+    }
 }
 
 unsafe fn rebuild_action_buttons(hwnd: HWND, state: &mut WidgetState) {
@@ -323,7 +374,7 @@ unsafe fn rebuild_action_buttons(hwnd: HWND, state: &mut WidgetState) {
         bottom: 0,
     };
     GetClientRect(hwnd, &mut rc);
-    let w = (rc.right - rc.left).max(280);
+    let w = (rc.right - rc.left).max(260);
     let mut y = 88;
     for act in &state.actions {
         if let Some((cmd_id, label, role)) = action_meta(act) {
@@ -334,7 +385,7 @@ unsafe fn rebuild_action_buttons(hwnd: HWND, state: &mut WidgetState) {
                 CtrlBounds {
                     x: 14,
                     y,
-                    w: w - 28,
+                    w: (w - 28).max(120),
                     h: 32,
                 },
                 state.font_ui,
@@ -345,6 +396,7 @@ unsafe fn rebuild_action_buttons(hwnd: HWND, state: &mut WidgetState) {
             y += 38;
         }
     }
+    layout_widget_children(hwnd, state);
 }
 
 unsafe extern "system" fn widget_wnd_proc(
@@ -361,24 +413,46 @@ unsafe extern "system" fn widget_wnd_proc(
                 return res;
             }
         }
+        WM_GETMINMAXINFO => {
+            let min_h = if !ptr.is_null() {
+                let st = &*ptr;
+                (88 + (st.actions.len().max(1) as i32) * 34 + 32).max(210)
+            } else {
+                240
+            };
+            handle_min_track_info(lparam, 280, min_h);
+            return 0;
+        }
         WM_NCHITTEST => {
+            let x_screen = (lparam & 0xFFFF) as i16 as i32;
+            let y_screen = ((lparam >> 16) as i16) as i32;
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            GetWindowRect(hwnd, &mut wr);
+            if let Some(hit) = edge_resize_hit_test(&wr, x_screen, y_screen) {
+                return hit;
+            }
             let res = DefWindowProcW(hwnd, msg, wparam, lparam);
             if res == windows_sys::Win32::UI::WindowsAndMessaging::HTCLIENT as isize {
-                let mut wr = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                GetWindowRect(hwnd, &mut wr);
-                let y = ((lparam >> 16) as i16) as i32 - wr.top;
-                let x = ((lparam & 0xFFFF) as i16) as i32 - wr.left;
+                let y = y_screen - wr.top;
+                let x = x_screen - wr.left;
                 let width = wr.right - wr.left;
                 if y < 40 && x < width - 126 {
                     return HTCAPTION as isize;
                 }
             }
             return res;
+        }
+        WM_SIZE => {
+            if !ptr.is_null() {
+                layout_widget_children(hwnd, &*ptr);
+                InvalidateRect(hwnd, std::ptr::null(), 1);
+            }
+            return 0;
         }
         WM_EXITSIZEMOVE => {
             if !ptr.is_null() {
@@ -390,11 +464,17 @@ unsafe extern "system" fn widget_wnd_proc(
                     bottom: 0,
                 };
                 GetWindowRect(hwnd, &mut wr);
+                let update = Box::new(WidgetLayoutUpdate {
+                    x: wr.left,
+                    y: wr.top,
+                    width: (wr.right - wr.left).max(280),
+                    height: (wr.bottom - wr.top).max(210),
+                });
                 PostMessageW(
                     state.tray_hwnd,
-                    WM_APP_WIDGET_MOVED,
-                    wr.left as usize,
-                    wr.top as isize,
+                    WM_APP_WIDGET_LAYOUT_CHANGED,
+                    0,
+                    Box::into_raw(update) as isize,
                 );
             }
             return 0;
@@ -551,6 +631,7 @@ unsafe extern "system" fn widget_wnd_proc(
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                 );
                 SelectObject(hdc, old_font);
+                draw_resize_grip(hdc, &rc);
             }
             EndPaint(hwnd, &ps);
             return 0;

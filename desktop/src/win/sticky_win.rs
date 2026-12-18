@@ -11,10 +11,11 @@ use crate::win::theme::{
 };
 use crate::win::tray::{
     WM_APP_RELOCK_WORKSPACE_FROM_STICKY, WM_APP_SAVE_STICKY, WM_APP_STICKY_CLOSED,
-    WM_APP_STICKY_COMPACT, WM_APP_STICKY_LAYOUT_CHANGED,
+    WM_APP_STICKY_COMPACT, WM_APP_STICKY_LAYOUT_CHANGED, WM_APP_TOGGLE_NOTE_STICKY,
 };
 use crate::win::{
-    apply_font, create_title_font, create_ui_font, enable_dark_chrome, get_hwnd_text,
+    apply_font, apply_window_opacity, create_title_font, create_ui_font, draw_resize_grip,
+    edge_resize_hit_test, enable_dark_chrome, get_hwnd_text, handle_min_track_info,
     open_url_in_browser, set_always_on_top, set_hwnd_text, utf16, COLOR_ACCENT_SOFT, COLOR_BG,
     COLOR_BORDER, COLOR_MUTED, COLOR_STICKY_EDITOR_BG, COLOR_SURFACE, COLOR_TEXT, COLOR_WARN,
 };
@@ -35,9 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetTimer, SetWindowLongPtrW, ShowWindow, CS_DBLCLKS, EN_CHANGE, ES_AUTOVSCROLL,
     ES_MULTILINE, ES_READONLY, ES_WANTRETURN, GWLP_USERDATA, HTCAPTION, IDC_ARROW, SW_HIDE,
     SW_SHOW, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM, WM_EXITSIZEMOVE,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SIZE, WM_TIMER,
-    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
+    WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
 };
 
 static REGISTER_STICKY: Once = Once::new();
@@ -50,6 +51,9 @@ const BTN_BUBBLE: usize = 304;
 const BTN_CLOSE: usize = 305;
 const EDIT_BODY: usize = 306;
 const BTN_MODE: usize = 307;
+const BTN_STICKY: usize = 308;
+const BTN_OPACITY: usize = 309;
+const BTN_COMPACT: usize = 310;
 const TIMER_DEBOUNCE_SYNC: usize = 1;
 
 pub struct StickySavePayload {
@@ -65,6 +69,9 @@ struct StickyState {
     server_url: String,
     tray_hwnd: HWND,
     always_on_top: bool,
+    is_sticky: bool,
+    opacity_pct: u8,
+    compact_chrome: bool,
     read_only_rich: bool,
     preview_mode: bool,
     status_text: String,
@@ -79,6 +86,9 @@ struct StickyState {
     suppress_change: bool,
     edit_hwnd: HWND,
     btn_mode: HWND,
+    btn_sticky: HWND,
+    btn_opacity: HWND,
+    btn_compact: HWND,
     btn_pin: HWND,
     btn_lock: HWND,
     btn_web: HWND,
@@ -187,8 +197,8 @@ pub fn create_sticky_window(
             WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN,
             layout.x,
             layout.y,
-            layout.width.max(340),
-            layout.height.max(260),
+            layout.width.max(260),
+            layout.height.max(200),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             hinst,
@@ -230,6 +240,62 @@ pub fn create_sticky_window(
             )
         };
 
+        let is_sticky = item
+            .properties
+            .get("sticky")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let opacity_pct = layout.opacity_pct.clamp(55, 100);
+
+        let btn_sticky = create_modern_pill_button(
+            hwnd,
+            BTN_STICKY,
+            if is_sticky { "★" } else { "☆" },
+            CtrlBounds {
+                x: 0,
+                y: 8,
+                w: 24,
+                h: 24,
+            },
+            font_ui,
+            ButtonRole::Pill { active: is_sticky },
+            COLOR_SURFACE,
+        );
+
+        let btn_opacity = create_modern_pill_button(
+            hwnd,
+            BTN_OPACITY,
+            &format!("{opacity_pct}%"),
+            CtrlBounds {
+                x: 0,
+                y: 8,
+                w: 36,
+                h: 24,
+            },
+            font_ui,
+            ButtonRole::Pill {
+                active: opacity_pct < 100,
+            },
+            COLOR_SURFACE,
+        );
+
+        let btn_compact = create_modern_pill_button(
+            hwnd,
+            BTN_COMPACT,
+            if layout.compact_chrome { "▪" } else { "▫" },
+            CtrlBounds {
+                x: 0,
+                y: 8,
+                w: 22,
+                h: 24,
+            },
+            font_ui,
+            ButtonRole::Pill {
+                active: layout.compact_chrome,
+            },
+            COLOR_SURFACE,
+        );
+
         let btn_pin = create_modern_pill_button(
             hwnd,
             BTN_PIN,
@@ -237,7 +303,7 @@ pub fn create_sticky_window(
             CtrlBounds {
                 x: 0,
                 y: 8,
-                w: 38,
+                w: 34,
                 h: 24,
             },
             font_ui,
@@ -255,7 +321,7 @@ pub fn create_sticky_window(
                 CtrlBounds {
                     x: 0,
                     y: 8,
-                    w: 44,
+                    w: 38,
                     h: 24,
                 },
                 font_ui,
@@ -273,7 +339,7 @@ pub fn create_sticky_window(
             CtrlBounds {
                 x: 0,
                 y: 8,
-                w: 42,
+                w: 36,
                 h: 24,
             },
             font_ui,
@@ -288,7 +354,7 @@ pub fn create_sticky_window(
             CtrlBounds {
                 x: 0,
                 y: 8,
-                w: 26,
+                w: 24,
                 h: 24,
             },
             font_ui,
@@ -355,6 +421,9 @@ pub fn create_sticky_window(
             server_url: server_url.trim_end_matches('/').to_string(),
             tray_hwnd,
             always_on_top: layout.always_on_top,
+            is_sticky,
+            opacity_pct,
+            compact_chrome: layout.compact_chrome,
             read_only_rich,
             preview_mode: initial_preview,
             status_text: if read_only_rich {
@@ -373,6 +442,9 @@ pub fn create_sticky_window(
             suppress_change: false,
             edit_hwnd,
             btn_mode,
+            btn_sticky,
+            btn_opacity,
+            btn_compact,
             btn_pin,
             btn_lock,
             btn_web,
@@ -395,6 +467,7 @@ pub fn create_sticky_window(
         );
         layout_sticky_children(hwnd, &*ptr);
         enable_dark_chrome(hwnd, true);
+        apply_window_opacity(hwnd, opacity_pct);
         set_always_on_top(hwnd, layout.always_on_top);
         ShowWindow(hwnd, SW_SHOW);
         InvalidateRect(hwnd, std::ptr::null(), 1);
@@ -421,6 +494,16 @@ pub unsafe fn sync_remote_item(hwnd: HWND, item: &Item) {
     } else {
         item.title.clone()
     };
+    let next_sticky = item
+        .properties
+        .get("sticky")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if state.is_sticky != next_sticky {
+        state.is_sticky = next_sticky;
+        set_hwnd_text(state.btn_sticky, if next_sticky { "★" } else { "☆" });
+        set_modern_button_role(state.btn_sticky, ButtonRole::Pill { active: next_sticky });
+    }
     let (display_text, read_only_rich, rich_banner) = extract_display_content(item);
     let mut next_blocks = render_tiptap_to_md_blocks(&item.content);
     if next_blocks.is_empty() && !display_text.trim().is_empty() {
@@ -504,6 +587,34 @@ pub unsafe fn compact_and_close_sticky(hwnd: HWND) {
     DestroyWindow(hwnd);
 }
 
+fn sticky_header_height(compact: bool) -> i32 {
+    if compact { 32 } else { 40 }
+}
+
+fn sticky_body_top(state: &StickyState) -> i32 {
+    if state.compact_chrome {
+        if state.read_only_rich { 64 } else { 40 }
+    } else if state.read_only_rich {
+        84
+    } else {
+        66
+    }
+}
+
+fn sticky_right_reserved(state: &StickyState) -> i32 {
+    let mut r = 214; // close + bubble + compact + opacity + pin + sticky
+    if !state.compact_chrome {
+        r += 40; // web
+        if !state.btn_lock.is_null() {
+            r += 42;
+        }
+    }
+    if !state.btn_mode.is_null() {
+        r += 44;
+    }
+    r
+}
+
 unsafe fn layout_sticky_children(hwnd: HWND, state: &StickyState) {
     let mut rc = RECT {
         left: 0,
@@ -514,25 +625,42 @@ unsafe fn layout_sticky_children(hwnd: HWND, state: &StickyState) {
     GetClientRect(hwnd, &mut rc);
     let w = (rc.right - rc.left).max(260);
     let h = (rc.bottom - rc.top).max(180);
+    let btn_y = if state.compact_chrome { 5 } else { 8 };
+    let btn_h = if state.compact_chrome { 22 } else { 24 };
 
-    let mut x = w - 32;
-    MoveWindow(state.btn_close, x, 8, 24, 24, 1);
-    x -= 30;
-    MoveWindow(state.btn_bubble, x, 8, 26, 24, 1);
-    x -= 46;
-    MoveWindow(state.btn_web, x, 8, 42, 24, 1);
-    if !state.btn_lock.is_null() {
-        x -= 48;
-        MoveWindow(state.btn_lock, x, 8, 44, 24, 1);
+    let mut x = w - 30;
+    MoveWindow(state.btn_close, x, btn_y, 24, btn_h, 1);
+    x -= 28;
+    MoveWindow(state.btn_bubble, x, btn_y, 24, btn_h, 1);
+    if state.compact_chrome {
+        ShowWindow(state.btn_web, SW_HIDE);
+        if !state.btn_lock.is_null() {
+            ShowWindow(state.btn_lock, SW_HIDE);
+        }
+    } else {
+        ShowWindow(state.btn_web, SW_SHOW);
+        x -= 40;
+        MoveWindow(state.btn_web, x, btn_y, 36, btn_h, 1);
+        if !state.btn_lock.is_null() {
+            ShowWindow(state.btn_lock, SW_SHOW);
+            x -= 42;
+            MoveWindow(state.btn_lock, x, btn_y, 38, btn_h, 1);
+        }
     }
-    x -= 42;
-    MoveWindow(state.btn_pin, x, 8, 38, 24, 1);
+    x -= 26;
+    MoveWindow(state.btn_compact, x, btn_y, 22, btn_h, 1);
+    x -= 40;
+    MoveWindow(state.btn_opacity, x, btn_y, 36, btn_h, 1);
+    x -= 38;
+    MoveWindow(state.btn_pin, x, btn_y, 34, btn_h, 1);
+    x -= 28;
+    MoveWindow(state.btn_sticky, x, btn_y, 24, btn_h, 1);
     if !state.btn_mode.is_null() {
-        x -= 46;
-        MoveWindow(state.btn_mode, x, 8, 42, 24, 1);
+        x -= 44;
+        MoveWindow(state.btn_mode, x, btn_y, 40, btn_h, 1);
     }
 
-    let body_top = if state.read_only_rich { 84 } else { 66 };
+    let body_top = sticky_body_top(state);
     MoveWindow(
         state.edit_hwnd,
         14,
@@ -558,6 +686,8 @@ unsafe fn emit_layout_update(hwnd: HWND, state: &StickyState) {
         width: wr.right - wr.left,
         height: wr.bottom - wr.top,
         always_on_top: state.always_on_top,
+        opacity_pct: state.opacity_pct,
+        compact_chrome: state.compact_chrome,
     };
     PostMessageW(
         state.tray_hwnd,
@@ -607,24 +737,30 @@ unsafe extern "system" fn sticky_wnd_proc(
                 return res;
             }
         }
+        WM_GETMINMAXINFO => {
+            handle_min_track_info(lparam, 260, 200);
+            return 0;
+        }
         WM_NCHITTEST => {
+            let x_screen = (lparam & 0xFFFF) as i16 as i32;
+            let y_screen = ((lparam >> 16) as i16) as i32;
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            GetWindowRect(hwnd, &mut wr);
+            if let Some(hit) = edge_resize_hit_test(&wr, x_screen, y_screen) {
+                return hit;
+            }
             let res = DefWindowProcW(hwnd, msg, wparam, lparam);
             if res == windows_sys::Win32::UI::WindowsAndMessaging::HTCLIENT as isize && !ptr.is_null() {
                 let state = &*ptr;
-                let mut wr = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                };
-                GetWindowRect(hwnd, &mut wr);
-                let y = ((lparam >> 16) as i16) as i32 - wr.top;
-                let x = ((lparam & 0xFFFF) as i16) as i32 - wr.left;
-                let mut right_reserved = if !state.btn_lock.is_null() { 208 } else { 160 };
-                if !state.btn_mode.is_null() {
-                    right_reserved += 46;
-                }
-                if y < 40 && x < (wr.right - wr.left) - right_reserved {
+                let y = y_screen - wr.top;
+                let x = x_screen - wr.left;
+                let right_reserved = sticky_right_reserved(state);
+                if y < sticky_header_height(state.compact_chrome) && x < (wr.right - wr.left) - right_reserved {
                     return HTCAPTION as isize;
                 }
             }
@@ -673,6 +809,56 @@ unsafe extern "system" fn sticky_wnd_proc(
                         if !state.read_only_rich && !state.wiped {
                             switch_sticky_mode(hwnd, state, !state.preview_mode);
                         }
+                        return 0;
+                    }
+                    BTN_STICKY => {
+                        let next_sticky = !state.is_sticky;
+                        state.is_sticky = next_sticky;
+                        set_hwnd_text(state.btn_sticky, if next_sticky { "★" } else { "☆" });
+                        set_modern_button_role(
+                            state.btn_sticky,
+                            ButtonRole::Pill { active: next_sticky },
+                        );
+                        PostMessageW(
+                            state.tray_hwnd,
+                            WM_APP_TOGGLE_NOTE_STICKY,
+                            if next_sticky { 1 } else { 0 },
+                            Box::into_raw(Box::new(state.item_id.clone())) as isize,
+                        );
+                        return 0;
+                    }
+                    BTN_OPACITY => {
+                        state.opacity_pct = match state.opacity_pct {
+                            100 => 85,
+                            85 => 70,
+                            _ => 100,
+                        };
+                        apply_window_opacity(hwnd, state.opacity_pct);
+                        set_hwnd_text(state.btn_opacity, &format!("{}%", state.opacity_pct));
+                        set_modern_button_role(
+                            state.btn_opacity,
+                            ButtonRole::Pill {
+                                active: state.opacity_pct < 100,
+                            },
+                        );
+                        emit_layout_update(hwnd, state);
+                        return 0;
+                    }
+                    BTN_COMPACT => {
+                        state.compact_chrome = !state.compact_chrome;
+                        set_hwnd_text(
+                            state.btn_compact,
+                            if state.compact_chrome { "▪" } else { "▫" },
+                        );
+                        set_modern_button_role(
+                            state.btn_compact,
+                            ButtonRole::Pill {
+                                active: state.compact_chrome,
+                            },
+                        );
+                        layout_sticky_children(hwnd, state);
+                        emit_layout_update(hwnd, state);
+                        InvalidateRect(hwnd, std::ptr::null(), 1);
                         return 0;
                     }
                     BTN_PIN => {
@@ -812,18 +998,19 @@ unsafe extern "system" fn sticky_wnd_proc(
                 GetClientRect(hwnd, &mut rc);
                 FillRect(hdc, &rc, state.bg_brush);
 
+                let hdr_h = sticky_header_height(state.compact_chrome);
                 let header = RECT {
                     left: 0,
                     top: 0,
                     right: rc.right,
-                    bottom: 40,
+                    bottom: hdr_h,
                 };
                 FillRect(hdc, &header, state.surface_brush);
 
                 let pen = CreatePen(PS_SOLID, 1, COLOR_BORDER);
                 let old_pen = SelectObject(hdc, pen as _);
-                MoveToEx(hdc, 0, 40, std::ptr::null_mut());
-                LineTo(hdc, rc.right, 40);
+                MoveToEx(hdc, 0, hdr_h, std::ptr::null_mut());
+                LineTo(hdc, rc.right, hdr_h);
                 MoveToEx(hdc, 0, 0, std::ptr::null_mut());
                 LineTo(hdc, rc.right - 1, 0);
                 LineTo(hdc, rc.right - 1, rc.bottom - 1);
@@ -832,7 +1019,7 @@ unsafe extern "system" fn sticky_wnd_proc(
                 SelectObject(hdc, old_pen);
                 DeleteObject(pen as _);
 
-                let body_top = if state.read_only_rich { 84 } else { 66 };
+                let body_top = sticky_body_top(state);
                 let editor_box = RECT {
                     left: 11,
                     top: body_top - 3,
@@ -859,15 +1046,12 @@ unsafe extern "system" fn sticky_wnd_proc(
                 SetBkMode(hdc, TRANSPARENT as i32);
                 let old_font = SelectObject(hdc, state.font_title as _);
                 SetTextColor(hdc, COLOR_TEXT);
-                let mut right_reserved = if !state.btn_lock.is_null() { 208 } else { 160 };
-                if !state.btn_mode.is_null() {
-                    right_reserved += 46;
-                }
+                let right_reserved = sticky_right_reserved(state);
                 let mut title_rc = RECT {
                     left: 14,
                     top: 2,
                     right: (rc.right - right_reserved).max(40),
-                    bottom: 39,
+                    bottom: hdr_h - 1,
                 };
                 let title_w = utf16(&state.title);
                 DrawTextW(
@@ -885,15 +1069,16 @@ unsafe extern "system" fn sticky_wnd_proc(
                         .rich_banner
                         .as_deref()
                         .unwrap_or("Rich formatting preview — open in browser to edit.");
+                    let top = hdr_h + 4;
                     let mut b_rc = RECT {
                         left: 14,
-                        top: 44,
+                        top,
                         right: rc.right - 14,
-                        bottom: 80,
+                        bottom: body_top - 4,
                     };
                     let b_w = utf16(banner);
                     DrawTextW(hdc, b_w.as_ptr(), -1, &mut b_rc, DT_LEFT | DT_WORDBREAK);
-                } else {
+                } else if !state.compact_chrome {
                     SetTextColor(
                         hdc,
                         if state.dirty { COLOR_ACCENT_SOFT } else { COLOR_MUTED },
@@ -914,6 +1099,7 @@ unsafe extern "system" fn sticky_wnd_proc(
                     );
                 }
                 SelectObject(hdc, old_font);
+                draw_resize_grip(hdc, &rc);
             }
             EndPaint(hwnd, &ps);
             return 0;

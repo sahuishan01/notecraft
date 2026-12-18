@@ -27,6 +27,9 @@ object BubbleContextStore {
     private val _inAppExpandRequest = MutableStateFlow<Pair<String, Long>?>(null)
     val inAppExpandRequest: StateFlow<Pair<String, Long>?> = _inAppExpandRequest.asStateFlow()
 
+    private val _closedInBubbleIds = MutableStateFlow<Set<String>>(emptySet())
+    val closedInBubbleIds: StateFlow<Set<String>> = _closedInBubbleIds.asStateFlow()
+
     @Volatile
     var overlayDismissedByUser: Boolean = false
 
@@ -40,23 +43,24 @@ object BubbleContextStore {
             val wsTitle = obj.optString("workspaceTitle", "").trim().ifEmpty { null }
             val activeId = obj.optString("activeNoteId", "").trim().ifEmpty { null }
             val arr = obj.optJSONArray("openedIds")
+            val closed = _closedInBubbleIds.value
             val opened = buildList {
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val id = arr.optString(i, "").trim()
-                        if (id.isNotEmpty() && id !in this) {
+                        if (id.isNotEmpty() && id !in this && id !in closed) {
                             add(id)
                         }
                     }
                 }
-                if (activeId != null && activeId !in this) {
+                if (activeId != null && activeId !in this && activeId !in closed) {
                     add(0, activeId)
                 }
-            }.take(10)
+            }.take(12)
             BubbleBridgeContext(
                 workspaceId = wsId,
                 workspaceTitle = wsTitle,
-                activeNoteId = activeId,
+                activeNoteId = activeId?.takeUnless { it in closed } ?: opened.firstOrNull(),
                 openedNoteIds = opened,
             )
         } catch (_: Exception) {
@@ -68,11 +72,33 @@ object BubbleContextStore {
     fun recordOpenedNote(noteId: String) {
         val clean = noteId.trim()
         if (clean.isEmpty()) return
+        _closedInBubbleIds.value = _closedInBubbleIds.value - clean
         val cur = _context.value
         val nextIds = listOf(clean) + cur.openedNoteIds.filter { it != clean }
         _context.value = cur.copy(
             activeNoteId = clean,
-            openedNoteIds = nextIds.take(10),
+            openedNoteIds = nextIds.take(12),
+        )
+    }
+
+    fun openNoteInBubble(noteId: String) {
+        recordOpenedNote(noteId)
+    }
+
+    fun closeNoteInBubble(noteId: String) {
+        val clean = noteId.trim()
+        if (clean.isEmpty()) return
+        _closedInBubbleIds.value = _closedInBubbleIds.value + clean
+        val cur = _context.value
+        val nextIds = cur.openedNoteIds.filter { it != clean }
+        val nextActive = if (cur.activeNoteId == clean) {
+            nextIds.firstOrNull()
+        } else {
+            cur.activeNoteId
+        }
+        _context.value = cur.copy(
+            activeNoteId = nextActive,
+            openedNoteIds = nextIds,
         )
     }
 
@@ -96,5 +122,6 @@ object BubbleContextStore {
     fun clearSensitiveMemory() {
         _snapshot.value = null
         _inAppExpandRequest.value = null
+        _closedInBubbleIds.value = emptySet()
     }
 }

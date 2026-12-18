@@ -382,6 +382,101 @@ fn collect_inline_text(node: &Value) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopTaskEntry {
+    pub task_index: usize,
+    pub text: String,
+    pub checked: bool,
+}
+
+pub fn extract_tiptap_tasks(doc: &Value) -> Vec<DesktopTaskEntry> {
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    collect_tiptap_tasks_walk(doc, &mut idx, &mut out);
+    out
+}
+
+fn collect_tiptap_tasks_walk(node: &Value, idx: &mut usize, out: &mut Vec<DesktopTaskEntry>) {
+    let Some(obj) = node.as_object() else {
+        return;
+    };
+    if obj.get("type").and_then(|v| v.as_str()) == Some("taskItem") {
+        let checked = obj
+            .get("attrs")
+            .and_then(|a| a.get("checked"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let raw = collect_inline_text(node);
+        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        out.push(DesktopTaskEntry {
+            task_index: *idx,
+            text: if text.is_empty() {
+                "(Untitled task)".to_string()
+            } else {
+                text
+            },
+            checked,
+        });
+        *idx += 1;
+    }
+    if let Some(children) = obj.get("content").and_then(|v| v.as_array()) {
+        for c in children {
+            collect_tiptap_tasks_walk(c, idx, out);
+        }
+    }
+}
+
+pub fn toggle_task_in_tiptap_doc(
+    doc: &Value,
+    target_idx: usize,
+    forced_checked: Option<bool>,
+) -> Option<(Value, String)> {
+    let mut cloned = doc.clone();
+    let mut seen = 0usize;
+    let mut changed = false;
+    toggle_task_walk(&mut cloned, target_idx, forced_checked, &mut seen, &mut changed);
+    if !changed {
+        return None;
+    }
+    let search_text = render_doc_to_plain_text(&cloned);
+    Some((cloned, search_text))
+}
+
+fn toggle_task_walk(
+    node: &mut Value,
+    target_idx: usize,
+    forced_checked: Option<bool>,
+    seen: &mut usize,
+    changed: &mut bool,
+) {
+    let Some(obj) = node.as_object_mut() else {
+        return;
+    };
+    if obj.get("type").and_then(|v| v.as_str()) == Some("taskItem") {
+        if *seen == target_idx {
+            let cur = obj
+                .get("attrs")
+                .and_then(|a| a.get("checked"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let next_val = forced_checked.unwrap_or(!cur);
+            if !obj.contains_key("attrs") || !obj["attrs"].is_object() {
+                obj.insert("attrs".to_string(), json!({}));
+            }
+            if let Some(attrs) = obj.get_mut("attrs").and_then(|v| v.as_object_mut()) {
+                attrs.insert("checked".to_string(), Value::Bool(next_val));
+                *changed = true;
+            }
+        }
+        *seen += 1;
+    }
+    if let Some(children) = obj.get_mut("content").and_then(|v| v.as_array_mut()) {
+        for c in children {
+            toggle_task_walk(c, target_idx, forced_checked, seen, changed);
+        }
+    }
+}
+
 /// Converts plain Win32 `EDIT` text back to TipTap JSON `doc` + extracted `#inline_tags`.
 pub fn plain_text_to_tiptap_doc(text: &str) -> (Value, String, Vec<String>) {
     let normalized = text.replace("\r\n", "\n");
@@ -694,5 +789,44 @@ mod tests {
         assert_eq!(updated["manual_tags"], json!(["ops"]));
         assert_eq!(updated["color"], json!("sage"));
         assert_eq!(updated["inline_tags"], json!(["win32"]));
+    }
+
+    #[test]
+    fn extracts_and_toggles_tiptap_tasks_preserving_rich_blocks() {
+        let doc = json!({
+            "type": "doc",
+            "content": [
+                {
+                    "type": "taskList",
+                    "content": [
+                        {
+                            "type": "taskItem",
+                            "attrs": { "checked": false },
+                            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Build MSI" }] }]
+                        },
+                        {
+                            "type": "taskItem",
+                            "attrs": { "checked": true },
+                            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Sign APK" }] }]
+                        }
+                    ]
+                },
+                {
+                    "type": "callout",
+                    "attrs": { "title": "Note" },
+                    "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Keep me" }] }]
+                }
+            ]
+        });
+        let tasks = extract_tiptap_tasks(&doc);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].text, "Build MSI");
+        assert!(!tasks[0].checked);
+        assert!(tasks[1].checked);
+
+        let (toggled, _) = toggle_task_in_tiptap_doc(&doc, 0, None).unwrap();
+        let after = extract_tiptap_tasks(&toggled);
+        assert!(after[0].checked);
+        assert_eq!(toggled["content"][1]["type"], "callout");
     }
 }

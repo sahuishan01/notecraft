@@ -2,7 +2,10 @@ use crate::core::models::{
     current_version_code, AppUpdateCheck, AuthMeResponse, AuthUser, CreateItemInput, DesktopError,
     Item, UpdateItemInput, WorkspaceLockStatus,
 };
-use crate::core::tiptap::{plain_text_to_tiptap_doc, with_updated_inline_tags};
+use crate::core::tiptap::{
+    extract_tiptap_tasks, plain_text_to_tiptap_doc, toggle_task_in_tiptap_doc,
+    with_updated_inline_tags,
+};
 use serde_json::{json, Value};
 
 pub struct HttpResponse {
@@ -243,6 +246,44 @@ impl<'a, T: ApiTransport> DesktopApiClient<'a, T> {
         )
     }
 
+    pub fn set_note_sticky(&self, item: &Item, sticky: bool) -> Result<Item, DesktopError> {
+        let mut props = item.properties.clone();
+        if !props.is_object() {
+            props = json!({});
+        }
+        if let Some(map) = props.as_object_mut() {
+            map.insert("sticky".to_string(), Value::Bool(sticky));
+        }
+        self.update_item(
+            &item.id,
+            &UpdateItemInput {
+                title: None,
+                properties: Some(props),
+                content: None,
+                search_text: None,
+            },
+        )
+    }
+
+    pub fn toggle_item_task(
+        &self,
+        item: &Item,
+        task_index: usize,
+        forced_checked: Option<bool>,
+    ) -> Result<Item, DesktopError> {
+        let (doc, search_text) = toggle_task_in_tiptap_doc(&item.content, task_index, forced_checked)
+            .ok_or_else(|| DesktopError::InvalidConfig("Task index not found".to_string()))?;
+        self.update_item(
+            &item.id,
+            &UpdateItemInput {
+                title: None,
+                properties: None,
+                content: Some(doc),
+                search_text: Some(search_text),
+            },
+        )
+    }
+
     pub fn list_workspace_locks(&self) -> Result<Vec<WorkspaceLockStatus>, DesktopError> {
         self.json_request("GET", "/api/v1/workspaces/locks", None)
     }
@@ -447,6 +488,190 @@ pub fn find_daily_note_in_workspace<'a>(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BubblePanelItem {
+    pub item_id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub location_label: String,
+    pub is_open_window: bool,
+    pub is_in_bubble: bool,
+    pub is_sticky: bool,
+    pub updated_at: i64,
+}
+
+impl BubblePanelItem {
+    pub fn is_active_in_bubble(&self) -> bool {
+        self.is_open_window || self.is_in_bubble
+    }
+}
+
+pub fn build_bubble_panel_items(
+    items: &[Item],
+    locks: &[WorkspaceLockStatus],
+    open_window_ids: &[String],
+    bubble_ids: &[String],
+) -> Vec<BubblePanelItem> {
+    let mut out = Vec::new();
+    for item in items {
+        if item.is_archived || item.item_type == "workspace" || item.item_type == "folder" {
+            continue;
+        }
+        let ws_id = root_workspace_for_item(items, &item.id).unwrap_or_default();
+        if !ws_id.is_empty() && workspace_is_locked(locks, &ws_id) {
+            continue;
+        }
+        let ws_title = if ws_id.is_empty() {
+            "Notes".to_string()
+        } else {
+            items
+                .iter()
+                .find(|i| i.id == ws_id)
+                .map(|w| w.title.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Workspace".to_string())
+        };
+        let folder = note_folder_path(items, item);
+        let location_label = if folder.is_empty() {
+            ws_title
+        } else {
+            format!("{ws_title} / {folder}")
+        };
+        let is_open_window = open_window_ids.iter().any(|id| id == &item.id);
+        let is_in_bubble = is_open_window || bubble_ids.iter().any(|id| id == &item.id);
+        let is_sticky = item
+            .properties
+            .get("sticky")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let title = if item.title.trim().is_empty() {
+            "Untitled Note".to_string()
+        } else {
+            item.title.clone()
+        };
+        out.push(BubblePanelItem {
+            item_id: item.id.clone(),
+            workspace_id: ws_id,
+            title,
+            location_label,
+            is_open_window,
+            is_in_bubble,
+            is_sticky,
+            updated_at: item.updated_at,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.is_active_in_bubble()
+            .cmp(&a.is_active_in_bubble())
+            .then_with(|| b.is_open_window.cmp(&a.is_open_window))
+            .then_with(|| b.is_sticky.cmp(&a.is_sticky))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    out
+}
+
+pub fn filter_bubble_panel_items(
+    entries: &[BubblePanelItem],
+    query: &str,
+    workspace_filter: Option<&str>,
+) -> Vec<BubblePanelItem> {
+    let q = query.trim().to_lowercase();
+    entries
+        .iter()
+        .filter(|e| {
+            let ws_ok = match workspace_filter {
+                Some(ws) if !ws.is_empty() => e.workspace_id == ws,
+                _ => true,
+            };
+            let q_ok = q.is_empty()
+                || e.title.to_lowercase().contains(&q)
+                || e.location_label.to_lowercase().contains(&q);
+            ws_ok && q_ok
+        })
+        .cloned()
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BubbleTaskPanelItem {
+    pub item_id: String,
+    pub workspace_id: String,
+    pub note_title: String,
+    pub workspace_title: String,
+    pub task_index: usize,
+    pub text: String,
+    pub checked: bool,
+    pub read_only: bool,
+}
+
+pub fn build_bubble_tasks(items: &[Item], locks: &[WorkspaceLockStatus]) -> Vec<BubbleTaskPanelItem> {
+    let mut out = Vec::new();
+    for item in items {
+        if item.is_archived || item.item_type == "workspace" || item.item_type == "folder" {
+            continue;
+        }
+        let ws_id = root_workspace_for_item(items, &item.id).unwrap_or_default();
+        if !ws_id.is_empty() && workspace_is_locked(locks, &ws_id) {
+            continue;
+        }
+        let ws_title = if ws_id.is_empty() {
+            "General".to_string()
+        } else {
+            items
+                .iter()
+                .find(|i| i.id == ws_id)
+                .map(|w| w.title.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Workspace".to_string())
+        };
+        let note_title = if item.title.trim().is_empty() {
+            "Untitled Note".to_string()
+        } else {
+            item.title.clone()
+        };
+        let read_only = item.access_role.as_deref() == Some("view");
+        for t in extract_tiptap_tasks(&item.content) {
+            out.push(BubbleTaskPanelItem {
+                item_id: item.id.clone(),
+                workspace_id: ws_id.clone(),
+                note_title: note_title.clone(),
+                workspace_title: ws_title.clone(),
+                task_index: t.task_index,
+                text: t.text,
+                checked: t.checked,
+                read_only,
+            });
+        }
+    }
+    out.sort_by_key(|a| a.checked);
+    out
+}
+
+pub fn filter_bubble_tasks(
+    tasks: &[BubbleTaskPanelItem],
+    query: &str,
+    workspace_filter: Option<&str>,
+    include_completed: bool,
+) -> Vec<BubbleTaskPanelItem> {
+    let q = query.trim().to_lowercase();
+    tasks
+        .iter()
+        .filter(|t| {
+            let open_ok = include_completed || !t.checked;
+            let ws_ok = match workspace_filter {
+                Some(ws) if !ws.is_empty() => t.workspace_id == ws,
+                _ => true,
+            };
+            let q_ok = q.is_empty()
+                || t.text.to_lowercase().contains(&q)
+                || t.note_title.to_lowercase().contains(&q)
+                || t.workspace_title.to_lowercase().contains(&q);
+            open_ok && ws_ok && q_ok
+        })
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,7 +833,11 @@ mod tests {
         let calls = transport.calls.borrow();
         assert!(calls[0].2.as_deref().unwrap().contains("\"recovery\":true"));
         assert!(calls[1].1.ends_with("/api/v1/workspaces/relock-all"));
-        assert!(calls[2].1.contains("platform=windows&version_code=201"));
+        let expected_query = format!(
+            "platform=windows&version_code={}",
+            crate::core::models::current_version_code()
+        );
+        assert!(calls[2].1.contains(&expected_query));
     }
 
     fn make_item(id: &str, item_type: &str, title: &str, parent_id: Option<&str>) -> Item {
@@ -713,5 +942,38 @@ mod tests {
         assert_eq!(daily.title, "2026-12-17");
         assert_eq!(daily.parent_id.as_deref(), Some("created-2"));
         assert_eq!(daily.properties["tags"], json!(["daily"]));
+
+        let open_ids = vec!["n-2".to_string()];
+        let panel_all = build_bubble_panel_items(&items, &locks, &open_ids, &[]);
+        assert_eq!(panel_all.len(), 2);
+        assert!(panel_all.iter().all(|e| e.item_id != "n-1"));
+        assert_eq!(panel_all[0].item_id, "n-2");
+        assert_eq!(panel_all[0].location_label, "Work / Projects");
+        assert!(panel_all[0].is_active_in_bubble());
+        assert_eq!(panel_all[1].item_id, "n-gen");
+        assert!(!panel_all[1].is_active_in_bubble());
+        assert_eq!(
+            filter_bubble_panel_items(&panel_all, "projects", Some("ws-2")).len(),
+            1
+        );
+        assert!(filter_bubble_panel_items(&panel_all, "missing", None).is_empty());
+
+        let mut item_with_tasks = make_item("n-t1", "note", "Sprint Plan", Some("ws-2"));
+        item_with_tasks.content = json!({
+            "type": "doc",
+            "content": [{
+                "type": "taskList",
+                "content": [{
+                    "type": "taskItem",
+                    "attrs": { "checked": false },
+                    "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Review PR" }] }]
+                }]
+            }]
+        });
+        let tasks = build_bubble_tasks(&[items[0].clone(), items[1].clone(), item_with_tasks], &locks);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].text, "Review PR");
+        assert_eq!(filter_bubble_tasks(&tasks, "review", Some("ws-2"), false).len(), 1);
+        assert!(filter_bubble_tasks(&tasks, "other", None, false).is_empty());
     }
 }

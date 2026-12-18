@@ -2,13 +2,20 @@ package com.notecraft.app
 
 import com.notecraft.app.bubbles.BubbleContextStore
 import com.notecraft.app.bubbles.BubbleDocCodec
+import com.notecraft.app.bubbles.BubbleHttpException
+import com.notecraft.app.bubbles.BubbleOfflineCodec
+import com.notecraft.app.bubbles.BubblePreviewBlock
+import com.notecraft.app.bubbles.PendingBubbleOp
+import com.notecraft.app.bubbles.PendingOpKind
 import com.notecraft.app.security.VaultConfig
 import com.notecraft.app.shortcuts.ShortcutActions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class BubbleDocCodecTest {
 
@@ -91,8 +98,97 @@ class BubbleDocCodecTest {
         BubbleContextStore.clearInAppExpandRequest()
         assertNull(BubbleContextStore.inAppExpandRequest.value)
 
+        BubbleContextStore.closeNoteInBubble("n-2")
+        assertTrue("n-2" in BubbleContextStore.closedInBubbleIds.value)
+        assertEquals(listOf("n-1"), BubbleContextStore.context.value.openedNoteIds)
+
+        BubbleContextStore.openNoteInBubble("n-2")
+        assertFalse("n-2" in BubbleContextStore.closedInBubbleIds.value)
+        assertEquals("n-2", BubbleContextStore.context.value.activeNoteId)
+
         BubbleContextStore.clearSensitiveMemory()
         assertNull(BubbleContextStore.snapshot.value)
+        assertTrue(BubbleContextStore.closedInBubbleIds.value.isEmpty())
         assertTrue(ShortcutActions.ACTION_OPEN == "open")
+    }
+
+    @Test
+    fun selectOpenBubbleNotesSupportsClosingAndReopeningStickiesAndFolderPaths() {
+        val itemsJson = """
+            [
+              {"id":"ws-1","type":"workspace","title":"Personal","is_archived":false,"updated_at":10},
+              {"id":"f-1","type":"folder","title":"Projects","parent_id":"ws-1","is_archived":false,"updated_at":11},
+              {"id":"n-1","type":"note","title":"Roadmap","parent_id":"f-1","is_archived":false,"properties":{},"content":{},"updated_at":20},
+              {"id":"n-2","type":"note","title":"Scratchpad","parent_id":"ws-1","is_archived":false,"properties":{"sticky":true},"content":{},"updated_at":30}
+            ]
+        """.trimIndent()
+        val snap = BubbleDocCodec.parseSnapshot(
+            itemsJson = itemsJson,
+            locksJson = """[{"workspace_id":"ws-1","is_locked":false,"is_unlocked":true}]""",
+            preferredWsId = "ws-1",
+            openedIds = emptyList(),
+            activeNoteId = null,
+        )
+        assertEquals("Projects", snap.allNotes.first { it.id == "n-1" }.folderPath)
+        assertEquals(listOf("n-2"), BubbleDocCodec.selectOpenBubbleNotes(snap, emptyList(), emptySet()).map { it.id })
+        assertEquals(listOf("n-1", "n-2"), BubbleDocCodec.selectOpenBubbleNotes(snap, listOf("n-1"), emptySet()).map { it.id })
+        assertTrue(BubbleDocCodec.selectOpenBubbleNotes(snap, emptyList(), setOf("n-2")).isEmpty())
+    }
+
+    @Test
+    fun safePreviewBlocksTaskTogglingAndOfflineQueueRoundTripCleanly() {
+        val md = "# Title\n[ ] First task\n[x] Done task\n> Quoted\n```\nalert(1)\n```\n---"
+        val blocks = BubbleDocCodec.parseSafePreviewBlocks(md)
+        assertTrue(blocks[0] is BubblePreviewBlock.Heading)
+        assertTrue(blocks[1] is BubblePreviewBlock.TaskItem)
+        assertFalse((blocks[1] as BubblePreviewBlock.TaskItem).checked)
+        assertTrue(blocks[4] is BubblePreviewBlock.CodeBlock)
+        assertTrue(blocks.last() is BubblePreviewBlock.Divider)
+
+        val toggled = BubbleDocCodec.toggleTaskLine(md, 0)
+        assertTrue(toggled.contains("[x] First task"))
+
+        val doc = BubbleDocCodec.buildPlainTextTipTapDoc(md)
+        val toggledDoc = BubbleDocCodec.toggleTaskInContentJson(doc, 0, true)
+        assertNotNull(toggledDoc)
+        val (plainAfter, _) = BubbleDocCodec.extractEditablePlainText(toggledDoc)
+        assertTrue(plainAfter.contains("[x] First task"))
+
+        val snap = BubbleDocCodec.parseSnapshot(
+            itemsJson = """
+                [
+                  {"id":"ws-1","type":"workspace","title":"Work","is_archived":false,"updated_at":1},
+                  {"id":"n-1","type":"note","title":"Checklist","parent_id":"ws-1","is_archived":false,"properties":{"sticky":false},"content":${doc},"updated_at":10}
+                ]
+            """.trimIndent(),
+            locksJson = """[{"workspace_id":"ws-1","is_locked":false,"is_unlocked":true}]""",
+            preferredWsId = "ws-1",
+            openedIds = listOf("n-1"),
+            activeNoteId = "n-1",
+        )
+        val extractedTasks = BubbleDocCodec.extractTasksFromSnapshot(snap)
+        assertEquals(2, extractedTasks.size)
+        assertFalse(extractedTasks[0].checked)
+        assertEquals("First task", extractedTasks[0].text)
+
+        val merged = BubbleOfflineCodec.mergeEnqueue(
+            listOf(PendingBubbleOp(PendingOpKind.SAVE_NOTE, "n-1", title = "Old", plainText = "x", sticky = false)),
+            PendingBubbleOp(PendingOpKind.SAVE_NOTE, "n-1", title = "Renamed", plainText = "# Updated\n[ ] Queued", sticky = true),
+        )
+        val mergedWithPin = BubbleOfflineCodec.mergeEnqueue(
+            merged,
+            PendingBubbleOp(PendingOpKind.SET_STICKY, "n-1", sticky = false),
+        )
+        val roundTripped = BubbleOfflineCodec.decodeOps(BubbleOfflineCodec.encodeOps(mergedWithPin))
+        assertEquals(2, roundTripped.size)
+        val updatedSnap = BubbleOfflineCodec.applyOpsToSnapshot(snap, roundTripped)
+        val updatedNote = updatedSnap.allNotes.first { it.id == "n-1" }
+        assertEquals("Renamed", updatedNote.title)
+        assertFalse(updatedNote.isSticky)
+        assertTrue(updatedNote.plainText.contains("Queued"))
+
+        assertTrue(BubbleOfflineCodec.isConnectivityError(IOException("offline")))
+        assertFalse(BubbleOfflineCodec.isConnectivityError(BubbleHttpException(423, "Locked")))
+        assertFalse(BubbleOfflineCodec.isConnectivityError(BubbleHttpException(401, "Unauthorized")))
     }
 }

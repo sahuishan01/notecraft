@@ -25,6 +25,7 @@ data class BubbleNoteItem(
     val title: String,
     val workspaceId: String,
     val workspaceTitle: String,
+    val folderPath: String = "",
     val plainText: String,
     val richReadOnly: Boolean,
     val rawContentJson: JSONObject,
@@ -38,7 +39,32 @@ data class BubbleSnapshot(
     val workspaces: List<BubbleWorkspace>,
     val activeWorkspaceId: String?,
     val notes: List<BubbleNoteItem>,
+    val allNotes: List<BubbleNoteItem> = notes,
 )
+
+data class BubbleTaskEntry(
+    val itemId: String,
+    val noteTitle: String,
+    val workspaceId: String,
+    val workspaceTitle: String,
+    val taskIndex: Int,
+    val text: String,
+    val checked: Boolean,
+    val isRichReadOnly: Boolean,
+)
+
+sealed class BubblePreviewBlock {
+    data class Heading(val level: Int, val text: String) : BubblePreviewBlock()
+    data class TaskItem(val taskIndex: Int, val checked: Boolean, val text: String) : BubblePreviewBlock()
+    data class BulletItem(val text: String) : BubblePreviewBlock()
+    data class OrderedItem(val marker: String, val text: String) : BubblePreviewBlock()
+    data class Quote(val text: String) : BubblePreviewBlock()
+    data class CodeBlock(val lang: String, val code: String) : BubblePreviewBlock()
+    data object Divider : BubblePreviewBlock()
+    data class Paragraph(val text: String) : BubblePreviewBlock()
+}
+
+class BubbleHttpException(val code: Int, message: String) : IOException(message)
 
 enum class BubbleAuthStatus {
     OK,
@@ -267,12 +293,21 @@ object BubbleDocCodec {
             }
         }
 
-        fun resolveRootWorkspaceId(itemId: String): String? {
+        fun resolveWorkspaceAndFolderPath(itemId: String): Pair<String, String>? {
             var curId: String? = itemId
             val visited = HashSet<String>()
+            val folders = mutableListOf<String>()
             while (curId != null && visited.add(curId)) {
                 val obj = itemById[curId] ?: return null
-                if (obj.optString("type", "") == "workspace") return obj.optString("id", "")
+                val itemType = obj.optString("type", "")
+                if (itemType == "workspace") {
+                    val wsId = obj.optString("id", "")
+                    return wsId to folders.asReversed().joinToString(" / ")
+                }
+                if (curId != itemId && itemType == "folder") {
+                    val fname = obj.optString("title", "").trim().ifEmpty { "Folder" }
+                    folders.add(fname)
+                }
                 val parent = obj.optString("parent_id", "").trim()
                 curId = parent.ifEmpty { null }
             }
@@ -290,7 +325,7 @@ object BubbleDocCodec {
         for ((id, obj) in itemById) {
             val type = obj.optString("type", "")
             if (type == "workspace" || type == "folder") continue
-            val wsId = resolveRootWorkspaceId(id) ?: continue
+            val (wsId, folderPath) = resolveWorkspaceAndFolderPath(id) ?: continue
             val ws = wsMap[wsId] ?: continue
             if (ws.isLocked && !ws.isUnlocked) continue
 
@@ -305,6 +340,7 @@ object BubbleDocCodec {
                     title = obj.optString("title", "").trim().ifEmpty { "Untitled Note" },
                     workspaceId = wsId,
                     workspaceTitle = ws.title,
+                    folderPath = folderPath,
                     plainText = plain,
                     richReadOnly = rich,
                     rawContentJson = content,
@@ -316,19 +352,218 @@ object BubbleDocCodec {
             )
         }
 
-        val sorted = notes.sortedWith(
+        val sortedAll = notes.sortedWith(
             compareByDescending<BubbleNoteItem> { it.id == activeNoteId }
                 .thenBy { openedRank[it.id] ?: Int.MAX_VALUE }
                 .thenByDescending { it.isSticky }
                 .thenByDescending { it.workspaceId == activeWsId }
                 .thenByDescending { it.updatedAt },
-        ).take(12)
+        )
 
         return BubbleSnapshot(
             workspaces = workspaces,
             activeWorkspaceId = activeWsId,
-            notes = sorted,
+            notes = sortedAll.take(12),
+            allNotes = sortedAll,
         )
+    }
+
+    fun selectOpenBubbleNotes(
+        snapshot: BubbleSnapshot,
+        openedIds: List<String>,
+        closedIds: Set<String>,
+    ): List<BubbleNoteItem> {
+        val rank = openedIds.withIndex().associate { it.value to it.index }
+        return snapshot.allNotes
+            .filter { item ->
+                item.id !in closedIds && (rank.containsKey(item.id) || item.isSticky)
+            }
+            .sortedWith(
+                compareBy<BubbleNoteItem> { rank[it.id] ?: Int.MAX_VALUE }
+                    .thenByDescending { it.isSticky }
+                    .thenByDescending { it.updatedAt },
+            )
+    }
+
+    fun sanitizeSafeDisplayText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            if (ch == '\u0000' || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069') continue
+            sb.append(ch)
+        }
+        return sb.toString()
+    }
+
+    fun parseSafePreviewBlocks(plainText: String): List<BubblePreviewBlock> {
+        val clean = sanitizeSafeDisplayText(plainText).replace("\r\n", "\n")
+        if (clean.isBlank()) return emptyList()
+        val lines = clean.split("\n")
+        val out = mutableListOf<BubblePreviewBlock>()
+        var taskIdx = 0
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("```") -> {
+                    val lang = trimmed.removePrefix("```").trim()
+                    val codeLines = mutableListOf<String>()
+                    i += 1
+                    while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                        codeLines.add(lines[i])
+                        i += 1
+                    }
+                    if (i < lines.size) i += 1
+                    out.add(BubblePreviewBlock.CodeBlock(lang, codeLines.joinToString("\n")))
+                }
+                trimmed == "---" || trimmed == "***" -> {
+                    out.add(BubblePreviewBlock.Divider)
+                    i += 1
+                }
+                trimmed.startsWith("### ") -> {
+                    out.add(BubblePreviewBlock.Heading(3, trimmed.removePrefix("### ")))
+                    i += 1
+                }
+                trimmed.startsWith("## ") -> {
+                    out.add(BubblePreviewBlock.Heading(2, trimmed.removePrefix("## ")))
+                    i += 1
+                }
+                trimmed.startsWith("# ") -> {
+                    out.add(BubblePreviewBlock.Heading(1, trimmed.removePrefix("# ")))
+                    i += 1
+                }
+                parseTaskSyntax(line) != null -> {
+                    val (checked, body) = parseTaskSyntax(line)!!
+                    out.add(BubblePreviewBlock.TaskItem(taskIdx, checked, body))
+                    taskIdx += 1
+                    i += 1
+                }
+                line.startsWith("> ") -> {
+                    out.add(BubblePreviewBlock.Quote(line.removePrefix("> ")))
+                    i += 1
+                }
+                line.startsWith("- ") || line.startsWith("* ") -> {
+                    out.add(BubblePreviewBlock.BulletItem(line.drop(2)))
+                    i += 1
+                }
+                else -> {
+                    val dotIdx = line.indexOf(". ")
+                    val numPrefix = if (dotIdx in 1..3) line.substring(0, dotIdx) else ""
+                    if (numPrefix.isNotEmpty() && numPrefix.all { it.isDigit() }) {
+                        out.add(BubblePreviewBlock.OrderedItem("$numPrefix.", line.substring(dotIdx + 2)))
+                    } else if (trimmed.isNotEmpty()) {
+                        out.add(BubblePreviewBlock.Paragraph(line))
+                    }
+                    i += 1
+                }
+            }
+        }
+        return out
+    }
+
+    private fun parseTaskSyntax(line: String): Pair<Boolean, String>? {
+        val t = line.trimStart()
+        return when {
+            t.startsWith("[ ] ") -> false to t.drop(4)
+            t.startsWith("[x] ") || t.startsWith("[X] ") -> true to t.drop(4)
+            t.startsWith("- [ ] ") -> false to t.drop(6)
+            t.startsWith("- [x] ") || t.startsWith("- [X] ") -> true to t.drop(6)
+            else -> null
+        }
+    }
+
+    fun toggleTaskLine(plainText: String, targetTaskIndex: Int): String {
+        val lines = plainText.replace("\r\n", "\n").split("\n").toMutableList()
+        var idx = 0
+        for (i in lines.indices) {
+            val t = lines[i].trimStart()
+            val indentLen = lines[i].length - t.length
+            val indent = lines[i].substring(0, indentLen)
+            val parsed = parseTaskSyntax(lines[i]) ?: continue
+            if (idx == targetTaskIndex) {
+                val (checked, body) = parsed
+                val prefix = if (t.startsWith("- ")) "- " else ""
+                val mark = if (checked) "[ ]" else "[x]"
+                lines[i] = "$indent$prefix$mark $body"
+                return lines.joinToString("\n")
+            }
+            idx += 1
+        }
+        return plainText
+    }
+
+    fun toggleTaskInContentJson(
+        contentJson: JSONObject,
+        targetTaskIndex: Int,
+        forcedChecked: Boolean? = null,
+    ): JSONObject? {
+        val rootCopy = JSONObject(contentJson.toString())
+        var seen = 0
+        var changed = false
+
+        fun walk(node: JSONObject) {
+            if (node.optString("type", "") == "taskItem") {
+                if (seen == targetTaskIndex) {
+                    val attrs = node.optJSONObject("attrs") ?: JSONObject().also { node.put("attrs", it) }
+                    val cur = attrs.optBoolean("checked", false)
+                    attrs.put("checked", forcedChecked ?: !cur)
+                    changed = true
+                }
+                seen += 1
+            }
+            val arr = node.optJSONArray("content") ?: return
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { walk(it) }
+            }
+        }
+
+        walk(rootCopy)
+        return if (changed) rootCopy else null
+    }
+
+    fun extractTasksFromSnapshot(snapshot: BubbleSnapshot): List<BubbleTaskEntry> {
+        val out = mutableListOf<BubbleTaskEntry>()
+        for (note in snapshot.allNotes) {
+            var idx = 0
+            fun inlineText(node: JSONObject): String {
+                val type = node.optString("type", "")
+                if (type == "text") return node.optString("text", "")
+                if (type == "hardBreak") return " "
+                val children = node.optJSONArray("content") ?: return ""
+                val sb = StringBuilder()
+                for (i in 0 until children.length()) {
+                    children.optJSONObject(i)?.let { sb.append(inlineText(it)) }
+                }
+                return sb.toString()
+            }
+
+            fun walk(node: JSONObject) {
+                if (node.optString("type", "") == "taskItem") {
+                    val checked = node.optJSONObject("attrs")?.optBoolean("checked", false) == true
+                    val txt = sanitizeSafeDisplayText(inlineText(node)).replace(Regex("\\s+"), " ").trim()
+                        .ifEmpty { "(Untitled task)" }
+                    out.add(
+                        BubbleTaskEntry(
+                            itemId = note.id,
+                            noteTitle = note.title,
+                            workspaceId = note.workspaceId,
+                            workspaceTitle = note.workspaceTitle,
+                            taskIndex = idx,
+                            text = txt,
+                            checked = checked,
+                            isRichReadOnly = note.richReadOnly,
+                        ),
+                    )
+                    idx += 1
+                }
+                val arr = node.optJSONArray("content") ?: return
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { walk(it) }
+                }
+            }
+            walk(note.rawContentJson)
+        }
+        return out.sortedBy { it.checked }
     }
 }
 
@@ -373,7 +608,7 @@ object BubbleApiClient {
                 return BubbleFetchResult(BubbleAuthStatus.UNAUTHORIZED, null)
             }
             if (!resp.isSuccessful) {
-                throw IOException("Server returned HTTP ${resp.code}")
+                throw BubbleHttpException(resp.code, "Server returned HTTP ${resp.code}")
             }
             resp.body?.string() ?: "[]"
         }
@@ -403,13 +638,18 @@ object BubbleApiClient {
         cookieHeader: String,
         note: BubbleNoteItem,
         newText: String,
+        newTitle: String? = null,
+        stickyOverride: Boolean? = null,
     ): BubbleNoteItem {
         val client = buildPinnedClient(config)
         val doc = BubbleDocCodec.buildPlainTextTipTapDoc(newText)
+        val effectiveSticky = stickyOverride ?: note.isSticky
+        val effectiveTitle = newTitle?.trim()?.ifEmpty { note.title } ?: note.title
         val props = JSONObject(note.rawPropertiesJson.toString()).apply {
-            put("sticky", true)
+            put("sticky", effectiveSticky)
         }
         val bodyJson = JSONObject().apply {
+            put("title", effectiveTitle)
             put("content", doc)
             put("properties", props)
             put("search_text", newText)
@@ -422,15 +662,68 @@ object BubbleApiClient {
 
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IOException("Save failed (HTTP ${resp.code})")
+                throw BubbleHttpException(resp.code, "Save failed (HTTP ${resp.code})")
             }
         }
         return note.copy(
+            title = effectiveTitle,
             plainText = newText,
             rawContentJson = doc,
             rawPropertiesJson = props,
-            isSticky = true,
+            isSticky = effectiveSticky,
         )
+    }
+
+    fun setNoteSticky(
+        config: VaultConfig,
+        cookieHeader: String,
+        note: BubbleNoteItem,
+        sticky: Boolean,
+    ): BubbleNoteItem {
+        val client = buildPinnedClient(config)
+        val props = JSONObject(note.rawPropertiesJson.toString()).apply {
+            put("sticky", sticky)
+        }
+        val bodyJson = JSONObject().apply {
+            put("properties", props)
+        }
+        val req = Request.Builder()
+            .url("${config.serverUrl}/api/v1/items/${note.id}")
+            .header("Cookie", cookieHeader)
+            .patch(bodyJson.toString().toRequestBody(JSON_MEDIA))
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw BubbleHttpException(resp.code, "Pin update failed (HTTP ${resp.code})")
+            }
+        }
+        return note.copy(isSticky = sticky, rawPropertiesJson = props)
+    }
+
+    fun patchContentJson(
+        config: VaultConfig,
+        cookieHeader: String,
+        itemId: String,
+        contentJson: JSONObject,
+    ) {
+        val client = buildPinnedClient(config)
+        val (plain, _) = BubbleDocCodec.extractEditablePlainText(contentJson)
+        val bodyJson = JSONObject().apply {
+            put("content", contentJson)
+            put("search_text", plain)
+        }
+        val req = Request.Builder()
+            .url("${config.serverUrl}/api/v1/items/$itemId")
+            .header("Cookie", cookieHeader)
+            .patch(bodyJson.toString().toRequestBody(JSON_MEDIA))
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw BubbleHttpException(resp.code, "Task update failed (HTTP ${resp.code})")
+            }
+        }
     }
 
     fun createStickyInWorkspace(
@@ -460,7 +753,7 @@ object BubbleApiClient {
 
         val respBody = client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IOException("Create sticky failed (HTTP ${resp.code})")
+                throw BubbleHttpException(resp.code, "Create sticky failed (HTTP ${resp.code})")
             }
             resp.body?.string() ?: "{}"
         }

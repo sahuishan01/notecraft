@@ -18,6 +18,9 @@ data class VaultConfig(
     val lockTimeoutMinutes: Int = 5,
     val floatingBubblesEnabled: Boolean = true,
     val inAppBubbleBarEnabled: Boolean = true,
+    val bubbleDockEdge: String = "right",
+    val bubbleCardWidthDp: Int = 344,
+    val bubbleCardHeightDp: Int = 420,
 )
 
 class SecureVault(context: Context) {
@@ -47,6 +50,9 @@ class SecureVault(context: Context) {
             val rawMode = obj.optString("lockMode", LockMode.IMMEDIATE.name)
             val lockMode = LockMode.entries.firstOrNull { it.name == rawMode } ?: LockMode.IMMEDIATE
             val timeout = LockPolicy.clampTimeoutMinutes(obj.optInt("lockTimeoutMinutes", 5))
+            val dockEdge = if (obj.optString("bubbleDockEdge", "right") == "left") "left" else "right"
+            val cardW = obj.optInt("bubbleCardWidthDp", 344).coerceIn(256, 720)
+            val cardH = obj.optInt("bubbleCardHeightDp", 420).coerceIn(240, 960)
             VaultConfig(
                 serverUrl = url,
                 spkiPin = pin,
@@ -56,6 +62,9 @@ class SecureVault(context: Context) {
                 lockTimeoutMinutes = timeout,
                 floatingBubblesEnabled = obj.optBoolean("floatingBubblesEnabled", true),
                 inAppBubbleBarEnabled = obj.optBoolean("inAppBubbleBarEnabled", true),
+                bubbleDockEdge = dockEdge,
+                bubbleCardWidthDp = cardW,
+                bubbleCardHeightDp = cardH,
             )
         } catch (_: Exception) {
             null
@@ -72,6 +81,9 @@ class SecureVault(context: Context) {
             put("lockTimeoutMinutes", LockPolicy.clampTimeoutMinutes(config.lockTimeoutMinutes))
             put("floatingBubblesEnabled", config.floatingBubblesEnabled)
             put("inAppBubbleBarEnabled", config.inAppBubbleBarEnabled)
+            put("bubbleDockEdge", if (config.bubbleDockEdge == "left") "left" else "right")
+            put("bubbleCardWidthDp", config.bubbleCardWidthDp.coerceIn(256, 720))
+            put("bubbleCardHeightDp", config.bubbleCardHeightDp.coerceIn(240, 960))
         }
         val plaintext = obj.toString().toByteArray(StandardCharsets.UTF_8)
         val ciphertext = aead.encrypt(plaintext, AAD)
@@ -109,6 +121,31 @@ class SecureVault(context: Context) {
         prefs.edit()
             .putString(KEY_LOCK_STATE_CIPHERTEXT, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
             .apply()
+    }
+
+    fun saveEncryptedBlob(prefKey: String, aad: String, value: String) {
+        val ciphertext = aead.encrypt(
+            value.toByteArray(StandardCharsets.UTF_8),
+            aad.toByteArray(StandardCharsets.UTF_8),
+        )
+        prefs.edit()
+            .putString(prefKey, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+            .apply()
+    }
+
+    fun loadEncryptedBlob(prefKey: String, aad: String): String? {
+        val encoded = prefs.getString(prefKey, null) ?: return null
+        return try {
+            val ciphertext = Base64.decode(encoded, Base64.NO_WRAP)
+            val plaintext = aead.decrypt(ciphertext, aad.toByteArray(StandardCharsets.UTF_8))
+            String(plaintext, StandardCharsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun removeEncryptedBlob(prefKey: String) {
+        prefs.edit().remove(prefKey).apply()
     }
 
     fun clear() {
