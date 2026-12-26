@@ -60,7 +60,7 @@ jobs:
           category: 'trivy-android'
 
   android-verify-and-codeql:
-    runs-on: [self-hosted, linux, x64, heaven]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       security-events: write

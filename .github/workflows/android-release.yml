@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   precheck:
-    runs-on: [self-hosted, linux, x64, heaven]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
@@ -54,7 +54,7 @@ jobs:
 
   build-and-sign:
     needs: precheck
-    runs-on: [self-hosted, linux, x64, heaven]
+    runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: write
