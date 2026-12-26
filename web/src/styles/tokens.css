@@ -1,60 +1,61 @@
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  --nc-bg: #1d211f !important;
-  --nc-surface: #242926 !important;
-  --nc-surface-2: #2d3330 !important;
-  --nc-border: #38403c !important;
-  --nc-border-strong: #49534e !important;
-  --nc-text: #e8e6df !important;
-  --nc-text-muted: #a3aba4 !important;
-  --nc-accent: #84ac97 !important;
-  --nc-accent-hover: #97bca8 !important;
-  --nc-accent-soft: rgba(132, 172, 151, 0.15) !important;
-  --nc-accent-contrast: #16201b !important;
-  --nc-focus: #84ac97 !important;
-  --nc-success: #7cb897 !important;
-  --nc-success-soft: rgba(124, 184, 151, 0.14) !important;
-  --nc-danger: #dc8a82 !important;
-  --nc-danger-soft: rgba(220, 138, 130, 0.15) !important;
-  --nc-shadow-lg: 0 24px 64px rgba(10, 14, 12, 0.45) !important;
-  --nc-backdrop: rgba(14, 18, 16, 0.62) !important;
+  --nc-bg: #111417 !important;
+  --nc-surface: #171b1f !important;
+  --nc-surface-2: #1e242a !important;
+  --nc-border: #2a3139 !important;
+  --nc-border-strong: #3b4550 !important;
+  --nc-text: #edf0f3 !important;
+  --nc-text-muted: #8d98a5 !important;
+  --nc-accent: #5eb8a6 !important;
+  --nc-accent-hover: #74cbb9 !important;
+  --nc-accent-soft: rgba(94, 184, 166, 0.14) !important;
+  --nc-accent-contrast: #0c1715 !important;
+  --nc-focus: #5eb8a6 !important;
+  --nc-success: #5cc48e !important;
+  --nc-success-soft: rgba(92, 196, 142, 0.14) !important;
+  --nc-danger: #e07c75 !important;
+  --nc-danger-soft: rgba(224, 124, 117, 0.14) !important;
+  --nc-shadow-lg: 0 24px 64px rgba(4, 7, 10, 0.56) !important;
+  --nc-backdrop: rgba(8, 10, 13, 0.66) !important;
 }
 
 [data-theme='light'] {
   color-scheme: light;
-  --nc-bg: #f4f1ea !important;
-  --nc-surface: #ece8df !important;
-  --nc-surface-2: #e2ddd2 !important;
-  --nc-border: #d7d1c4 !important;
-  --nc-border-strong: #bfb7a7 !important;
-  --nc-text: #2a2d28 !important;
-  --nc-text-muted: #62675e !important;
-  --nc-accent: #4f7462 !important;
-  --nc-accent-hover: #416252 !important;
-  --nc-accent-soft: rgba(79, 116, 98, 0.12) !important;
-  --nc-accent-contrast: #fbf9f5 !important;
-  --nc-focus: #4f7462 !important;
-  --nc-success: #3e7b5b !important;
-  --nc-success-soft: rgba(62, 123, 91, 0.12) !important;
-  --nc-danger: #b5534b !important;
-  --nc-danger-soft: rgba(181, 83, 75, 0.11) !important;
-  --nc-shadow-lg: 0 20px 50px rgba(42, 45, 40, 0.12) !important;
-  --nc-backdrop: rgba(42, 45, 40, 0.36) !important;
+  --nc-bg: #f7f8fa !important;
+  --nc-surface: #eef0f4 !important;
+  --nc-surface-2: #ffffff !important;
+  --nc-border: #dde1e8 !important;
+  --nc-border-strong: #c5ccd6 !important;
+  --nc-text: #181c21 !important;
+  --nc-text-muted: #5d6673 !important;
+  --nc-accent: #1f7a68 !important;
+  --nc-accent-hover: #186354 !important;
+  --nc-accent-soft: rgba(31, 122, 104, 0.1) !important;
+  --nc-accent-contrast: #ffffff !important;
+  --nc-focus: #1f7a68 !important;
+  --nc-success: #1d7a4f !important;
+  --nc-success-soft: rgba(29, 122, 79, 0.11) !important;
+  --nc-danger: #c0433c !important;
+  --nc-danger-soft: rgba(192, 67, 60, 0.1) !important;
+  --nc-shadow-lg: 0 20px 50px rgba(24, 28, 33, 0.12) !important;
+  --nc-backdrop: rgba(24, 28, 33, 0.36) !important;
 }
 
 :root {
   --nc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
   --nc-font-serif: Georgia, 'Times New Roman', serif !important;
-  --nc-font-mono: 'Space Mono', ui-monospace, SFMono-Regular, monospace !important;
+  --nc-font-mono: 'JetBrains Mono', 'Space Mono', ui-monospace, SFMono-Regular, monospace !important;
   --nc-editor-font-family: var(--nc-font-sans);
   --nc-editor-font-size: 15.5px;
   --nc-note-max-w: 72ch;
-  --nc-radius-sm: 5px !important;
+  --nc-radius-xs: 4px !important;
+  --nc-radius-sm: 6px !important;
   --nc-radius: 8px !important;
   --nc-radius-lg: 12px !important;
-  --nc-topbar-h: 56px !important;
-  --nc-sidebar-w: 268px !important;
+  --nc-topbar-h: 52px !important;
+  --nc-sidebar-w: 264px !important;
   --nc-right-w: 280px !important;
 }
 
@@ -104,7 +105,7 @@ body,
   color: var(--nc-text);
   border: 1px solid var(--nc-border);
   border-radius: var(--nc-radius);
-  padding: 7px 11px;
+  padding: 6px 11px;
   font-size: 13px;
   font-weight: 500;
   font-family: inherit;
@@ -160,9 +161,9 @@ body,
   background: transparent;
   color: var(--nc-text-muted);
   border: 1px solid transparent;
-  border-radius: var(--nc-radius);
-  width: 36px;
-  height: 36px;
+  border-radius: var(--nc-radius-sm);
+  width: 34px;
+  height: 34px;
   padding: 0;
   display: inline-flex;
   align-items: center;

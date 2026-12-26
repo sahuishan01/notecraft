@@ -134,7 +134,7 @@ describe('Shell & AuthGate responsive UI', () => {
     });
 
     const { container } = render(<Shell />);
-    await screen.findByText('Select or create an item');
+    await screen.findByText('Your local-first second brain');
 
     const app = container.querySelector('.nc-app') as HTMLElement;
     const leftAside = container.querySelector('.nc-sidebar') as HTMLElement;
@@ -303,7 +303,7 @@ describe('Shell & AuthGate responsive UI', () => {
     });
 
     render(<Shell />);
-    await screen.findByText('Select or create an item');
+    await screen.findByText('Your local-first second brain');
 
     fireEvent.click(screen.getByRole('button', { name: 'Workspace settings' }));
     await screen.findByRole('heading', { name: 'Settings' });
@@ -373,7 +373,7 @@ describe('Shell & AuthGate responsive UI', () => {
 
     try {
       const { container } = render(<Shell />);
-      await screen.findByText('Select or create an item');
+      await screen.findByText('Your local-first second brain');
 
       // Only one Settings button should exist in the workspace chrome
       expect(screen.getAllByRole('button', { name: /settings/i }).length).toBe(1);
@@ -453,7 +453,7 @@ describe('Shell & AuthGate responsive UI', () => {
     });
 
     render(<Shell />);
-    await screen.findByText('Select or create an item');
+    await screen.findByText('Your local-first second brain');
 
     const fab = screen.getByRole('button', { name: 'Quick create and actions' });
     fireEvent.click(fab);

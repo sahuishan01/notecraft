@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import type { Item, UpdateItemInput } from '../sdk';
 import { api, formatBytes, type AuthUser, type WorkspaceLockStatus } from './api';
 import { getAndroidBridge } from './androidBridge';
+import {
+  getDesktopSyncStatus,
+  isTauriDesktop,
+  type DesktopSyncStatus,
+} from './desktopBridge';
+import { DesktopSyncModal } from './DesktopSyncModal';
 import { AuthGate } from './AuthGate';
 import { CommandPalette } from './CommandPalette';
 import { FolderView } from './FolderView';
@@ -104,6 +110,8 @@ function AuthenticatedShell() {
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
   const [loading, setLoading] = useState(true);
   const [openedNoteIds, setOpenedNoteIds] = useState<string[]>([]);
+  const [desktopSync, setDesktopSync] = useState<DesktopSyncStatus | null>(null);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
   const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
   const leftDrawerRef = useRef<HTMLElement | null>(null);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
@@ -117,6 +125,25 @@ function AuthenticatedShell() {
   if (!dragTrackerRef.current) {
     dragTrackerRef.current = new DrawerDragTracker();
   }
+
+  useEffect(() => {
+    if (!isTauriDesktop()) return;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const next = await getDesktopSyncStatus();
+        if (!cancelled && next) setDesktopSync(next);
+      } catch {
+        // ignore transient IPC errors
+      }
+    };
+    void refresh();
+    const timer = setInterval(() => void refresh(), 12_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   const notify = useCallback((message: string, level: 'info' | 'success' | 'error' = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1492,6 +1519,35 @@ function AuthenticatedShell() {
           </div>
 
           <div className="nc-topbar-right">
+            {desktopSync && (
+              <button
+                type="button"
+                className="nc-sync-pill"
+                aria-label="Local node and sync status"
+                title={`Local API: ${desktopSync.local_api_url}`}
+                onClick={() => setSyncModalOpen(true)}
+              >
+                <span
+                  className={`nc-sync-dot ${
+                    desktopSync.state === 'synced'
+                      ? 'nc-sync-dot--ok'
+                      : desktopSync.state === 'syncing'
+                        ? 'nc-sync-dot--busy'
+                        : 'nc-sync-dot--warn'
+                  }`}
+                />
+                <span>
+                  {desktopSync.state === 'synced'
+                    ? 'Synced'
+                    : desktopSync.state === 'syncing'
+                      ? 'Syncing'
+                      : desktopSync.state === 'auth_required'
+                        ? 'Connect Sync'
+                        : 'Offline'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               className="nc-icon-btn"
@@ -1550,12 +1606,11 @@ function AuthenticatedShell() {
         <main className="nc-main-pane">
           {!activeItem ? (
             <div className="nc-empty-state">
-              <div className="nc-section-label">Plugin-first workspace</div>
-              <h1 style={{ margin: 0, fontSize: '24px', letterSpacing: '-0.02em' }}>
-                Select or create an item
+              <h1 style={{ margin: 0, fontSize: '22px', fontWeight: 600, letterSpacing: '-0.02em' }}>
+                Your local-first second brain
               </h1>
-              <p style={{ margin: 0, color: 'var(--nc-text-muted)', maxWidth: '42ch' }}>
-                Start a note, sketch on an infinite whiteboard, or organize structured data.
+              <p style={{ margin: 0, color: 'var(--nc-text-muted)', maxWidth: '42ch', fontSize: '13.5px' }}>
+                Capture a note, sketch on a whiteboard, organize a database, or press Ctrl+K to jump anywhere.
               </p>
               <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
                 {itemTypes.map((t) => (
@@ -1718,6 +1773,15 @@ function AuthenticatedShell() {
           }}
           onNotify={notify}
           onClose={() => setOrganizeItemId(null)}
+        />
+      )}
+
+      {syncModalOpen && desktopSync && (
+        <DesktopSyncModal
+          status={desktopSync}
+          onStatusChange={setDesktopSync}
+          onSynced={() => void loadWorkspace()}
+          onClose={() => setSyncModalOpen(false)}
         />
       )}
 
