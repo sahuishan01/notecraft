@@ -49,9 +49,11 @@ jobs:
         with:
           workspaces: 'desktop -> target'
 
-      - name: Install web dependencies
+      - name: Install web dependencies & build frontend
         working-directory: web
-        run: npm ci
+        run: |
+          npm ci
+          npm run build
 
       - name: Build Tauri bundle
         uses: tauri-apps/tauri-action@v0
