@@ -5,8 +5,10 @@ mod updater;
 use axum::http::{HeaderValue, Method};
 use notecraft_server::build_router_with_attachments;
 use notecraft_server::db::init_pool;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use sync::{DesktopSettings, DesktopSyncStatus, SyncEngine, UpdateDesktopSettingsInput};
 use updater::{DesktopUpdateStatus, DesktopUpdater};
 use tauri::menu::{Menu, MenuItem};
@@ -164,7 +166,30 @@ fn resolve_frontend_dist(app: &tauri::AppHandle) -> Option<String> {
     None
 }
 
+fn log_line(log_path: &std::path::Path, msg: &str) {
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path) {
+        let ts = chrono::Utc::now().to_rfc3339();
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
 pub fn run() {
+    let fallback_log = std::env::temp_dir().join("notecraft-desktop.log");
+    let log_target = Arc::new(Mutex::new(fallback_log.clone()));
+    let panic_log = log_target.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let path = panic_log
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| std::env::temp_dir().join("notecraft-desktop.log"));
+        log_line(&path, &format!("PANIC: {info}"));
+    }));
+
+    log_line(&fallback_log, "NoteCraft Desktop starting...");
+
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -172,13 +197,26 @@ pub fn run() {
             .expect("failed to build tokio runtime"),
     );
 
-    tauri::Builder::default()
+    let setup_log = log_target.clone();
+    let app_result = tauri::Builder::default()
         .setup(move |app| {
             let app_data_dir = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("./data"));
             std::fs::create_dir_all(&app_data_dir)?;
+            let log_path = app_data_dir.join("notecraft-desktop.log");
+            if let Ok(mut g) = setup_log.lock() {
+                *g = log_path.clone();
+            }
+            log_line(
+                &log_path,
+                &format!(
+                    "setup() v{} app_data_dir={}",
+                    env!("CARGO_PKG_VERSION"),
+                    app_data_dir.display()
+                ),
+            );
 
             let db_path = app_data_dir.join("notecraft.db");
             let attachments_dir = app_data_dir.join("attachments");
@@ -187,9 +225,14 @@ pub fn run() {
             let cfg = config::DesktopConfig::load(&config_path);
 
             let db_url = format!("sqlite://{}?mode=rwc", db_path.to_string_lossy());
-            let pool = runtime.block_on(init_pool(&db_url))?;
+            log_line(&log_path, &format!("init_pool({db_url})"));
+            let pool = runtime.block_on(init_pool(&db_url)).map_err(|e| {
+                log_line(&log_path, &format!("init_pool failed: {e}"));
+                e
+            })?;
 
             let static_dir = resolve_frontend_dist(app.handle());
+            log_line(&log_path, &format!("static_dir={static_dir:?}"));
             let cors = CorsLayer::new()
                 .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
                     let s = origin.to_str().unwrap_or("");
@@ -225,6 +268,7 @@ pub fn run() {
             })?;
             let local_port = listener.local_addr()?.port();
             let local_api_url = format!("http://127.0.0.1:{local_port}");
+            log_line(&log_path, &format!("loopback server bound at {local_api_url}"));
 
             runtime.spawn(async move {
                 let _ = axum::serve(listener, router).await;
@@ -323,8 +367,11 @@ pub fn run() {
             let tray_sync = sync_engine.clone();
             let tray_updater = updater.clone();
             let rt_handle = runtime.handle().clone();
-            let _tray = TrayIconBuilder::new()
-                .menu(&menu)
+            let mut tray_builder = TrayIconBuilder::new().menu(&menu);
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder
                 .tooltip(format!("NoteCraft ({local_api_url})"))
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
@@ -378,6 +425,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            log_line(&log_path, "setup() completed successfully");
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -402,6 +450,14 @@ pub fn run() {
             check_desktop_updates,
             install_desktop_update
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running NoteCraft desktop application");
+        .run(tauri::generate_context!());
+
+    if let Err(err) = app_result {
+        let path = log_target
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(fallback_log);
+        log_line(&path, &format!("FATAL run() error: {err}"));
+        panic!("error while running NoteCraft desktop application: {err}");
+    }
 }
