@@ -121,6 +121,12 @@ pub fn build_router_with_attachments(
             "/plugins/{id}/kv/{key}",
             get(routes::plugins::get_kv).put(routes::plugins::set_kv),
         )
+        .route(
+            "/tokens",
+            get(routes::tokens::list_tokens).post(routes::tokens::create_token),
+        )
+        .route("/tokens/{id}", delete(routes::tokens::revoke_token))
+        .route("/mcp", post(routes::mcp::handle_mcp))
         .layer(middleware::from_fn_with_state(
             pool.clone(),
             routes::auth::require_auth,

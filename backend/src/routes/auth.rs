@@ -195,18 +195,53 @@ async fn lookup_session_by_headers(
     .fetch_optional(pool)
     .await?;
 
-    Ok(row.map(|r| SessionContext {
-        user: AuthUser {
-            id: r.id,
-            username: r.username,
-            role: r.role,
-            is_active: r.is_active != 0,
-            quota_bytes: r.quota_bytes,
-            used_bytes: r.used_bytes,
-        },
-        token_hash: r.token_hash,
-        session_expires_at: r.expires_at,
-    }))
+    if let Some(r) = row {
+        return Ok(Some(SessionContext {
+            user: AuthUser {
+                id: r.id,
+                username: r.username,
+                role: r.role,
+                is_active: r.is_active != 0,
+                quota_bytes: r.quota_bytes,
+                used_bytes: r.used_bytes,
+            },
+            token_hash: r.token_hash,
+            session_expires_at: r.expires_at,
+        }));
+    }
+
+    if raw_token.starts_with("ncmcp_") {
+        let token_row: Option<SessionLookupRow> = sqlx::query_as(
+            "SELECT u.id, u.username, u.role, u.is_active, u.quota_bytes, u.used_bytes, t.token_hash, COALESCE(t.expires_at, ?) AS expires_at FROM api_tokens t INNER JOIN users u ON u.id = t.user_id WHERE t.token_hash = ? AND (t.expires_at IS NULL OR t.expires_at > ?) AND u.is_active = 1",
+        )
+        .bind(now + SESSION_TTL_SECS * 1000)
+        .bind(&token_hash)
+        .bind(now)
+        .fetch_optional(pool)
+        .await?;
+
+        if let Some(r) = token_row {
+            let _ = sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?")
+                .bind(now)
+                .bind(&token_hash)
+                .execute(pool)
+                .await;
+            return Ok(Some(SessionContext {
+                user: AuthUser {
+                    id: r.id,
+                    username: r.username,
+                    role: r.role,
+                    is_active: r.is_active != 0,
+                    quota_bytes: r.quota_bytes,
+                    used_bytes: r.used_bytes,
+                },
+                token_hash: r.token_hash,
+                session_expires_at: r.expires_at,
+            }));
+        }
+    }
+
+    Ok(None)
 }
 
 async fn lookup_user_by_headers(

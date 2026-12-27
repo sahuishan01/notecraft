@@ -3,11 +3,12 @@ import { AdminSettingsContent } from './AdminPanel';
 import { getAndroidBridge } from './androidBridge';
 import { api, formatBytes, type AuthUser } from './api';
 import { Icon } from './icons';
+import { McpTokensSettings } from './McpTokensSettings';
 import { PluginSettingsContent } from './PluginSettings';
 import type { PluginHost } from './pluginHost';
 import type { EditorFont, FontScale, LineWidth, ThemeMode, WorkspacePreferences } from './theme';
 
-export type SettingsTab = 'general' | 'plugins' | 'admin';
+export type SettingsTab = 'general' | 'plugins' | 'mcp' | 'admin';
 
 interface SettingsPanelProps {
   user: AuthUser;
@@ -125,6 +126,16 @@ export function SettingsPanel({
           >
             <Icon name="plugins" size={14} />
             <span>Plugins ({enabledCount})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'mcp'}
+            className={`nc-btn ${tab === 'mcp' ? 'nc-btn-primary' : ''}`}
+            onClick={() => setTab('mcp')}
+          >
+            <Icon name="lock" size={14} />
+            <span>MCP &amp; API</span>
           </button>
           {user.role === 'admin' && (
             <button
@@ -382,6 +393,8 @@ export function SettingsPanel({
         )}
 
         {tab === 'plugins' && <PluginSettingsContent host={host} />}
+
+        {tab === 'mcp' && <McpTokensSettings onNotify={onNotify} />}
 
         {tab === 'admin' && user.role === 'admin' && (
           <AdminSettingsContent

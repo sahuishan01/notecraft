@@ -356,4 +356,34 @@ export const api = {
       );
     },
   },
+  tokens: {
+    list(): Promise<ApiTokenSummary[]> {
+      return request<ApiTokenSummary[]>('/api/v1/tokens');
+    },
+    create(name: string, expires_in_days?: number): Promise<CreatedApiToken> {
+      return request<CreatedApiToken>('/api/v1/tokens', {
+        method: 'POST',
+        body: JSON.stringify({ name, ...(expires_in_days ? { expires_in_days } : {}) }),
+      });
+    },
+    revoke(id: string): Promise<void> {
+      return request<void>(`/api/v1/tokens/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+    },
+  },
 };
+
+export interface ApiTokenSummary {
+  id: string;
+  name: string;
+  token_prefix: string;
+  scopes: string;
+  last_used_at: number | null;
+  expires_at: number | null;
+  created_at: number;
+}
+
+export interface CreatedApiToken extends ApiTokenSummary {
+  token: string;
+}
