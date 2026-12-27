@@ -16,6 +16,7 @@ export interface DesktopSettings {
   remote_url: string;
   sync_interval_secs: number;
   auto_sync: boolean;
+  auto_update: boolean;
   start_minimized: boolean;
   show_bubble_on_start: boolean;
   db_path: string;
@@ -27,6 +28,7 @@ export interface UpdateDesktopSettingsInput {
   remote_url: string;
   sync_interval_secs: number;
   auto_sync: boolean;
+  auto_update: boolean;
   start_minimized: boolean;
   show_bubble_on_start: boolean;
 }

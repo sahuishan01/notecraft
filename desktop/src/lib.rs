@@ -307,10 +307,16 @@ pub fn run() {
 
             let updater = Arc::new(DesktopUpdater::new());
             let bg_updater = updater.clone();
+            let bg_updater_sync = sync_engine.clone();
+            let bg_app = app.handle().clone();
             runtime.spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
                 loop {
-                    bg_updater.check_for_updates().await;
+                    let st = bg_updater.check_for_updates().await;
+                    let auto_update = bg_updater_sync.config.read().await.auto_update;
+                    if auto_update && st.update_available {
+                        let _ = bg_updater.install_update(&bg_app).await;
+                    }
                     tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
                 }
             });

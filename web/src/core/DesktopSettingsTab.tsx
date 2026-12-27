@@ -20,6 +20,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
   const [remoteUrl, setRemoteUrl] = useState('https://notes.algosculptor.com');
   const [syncInterval, setSyncInterval] = useState('30');
   const [autoSync, setAutoSync] = useState(true);
+  const [autoUpdate, setAutoUpdate] = useState(true);
   const [startMinimized, setStartMinimized] = useState(false);
   const [showBubbleOnStart, setShowBubbleOnStart] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -39,6 +40,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           setRemoteUrl(s.remote_url);
           setSyncInterval(String(s.sync_interval_secs));
           setAutoSync(s.auto_sync);
+          setAutoUpdate(s.auto_update ?? true);
           setStartMinimized(s.start_minimized);
           setShowBubbleOnStart(s.show_bubble_on_start);
         }
@@ -104,6 +106,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
         remote_url: remoteUrl.trim(),
         sync_interval_secs: parsedInterval,
         auto_sync: autoSync,
+        auto_update: autoUpdate,
         start_minimized: startMinimized,
         show_bubble_on_start: showBubbleOnStart,
       });
@@ -250,6 +253,15 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           onChange={(e) => setAutoSync(e.target.checked)}
         />
         <span style={{ fontSize: '13.5px' }}>Enable automatic background sync</span>
+      </label>
+
+      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+        <input
+          type="checkbox"
+          checked={autoUpdate}
+          onChange={(e) => setAutoUpdate(e.target.checked)}
+        />
+        <span style={{ fontSize: '13.5px' }}>Automatically check and install app updates</span>
       </label>
 
       <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>

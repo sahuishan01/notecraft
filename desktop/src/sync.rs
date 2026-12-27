@@ -26,6 +26,7 @@ pub struct DesktopSettings {
     pub remote_url: String,
     pub sync_interval_secs: u64,
     pub auto_sync: bool,
+    pub auto_update: bool,
     pub start_minimized: bool,
     pub show_bubble_on_start: bool,
     pub db_path: String,
@@ -38,6 +39,8 @@ pub struct UpdateDesktopSettingsInput {
     pub remote_url: String,
     pub sync_interval_secs: u64,
     pub auto_sync: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     pub start_minimized: bool,
     #[serde(default)]
     pub show_bubble_on_start: bool,
@@ -147,6 +150,7 @@ impl SyncEngine {
             remote_url: cfg.remote_url,
             sync_interval_secs: cfg.sync_interval_secs,
             auto_sync: cfg.auto_sync,
+            auto_update: cfg.auto_update,
             start_minimized: cfg.start_minimized,
             show_bubble_on_start: cfg.show_bubble_on_start,
             db_path: st.db_path,
@@ -175,6 +179,7 @@ impl SyncEngine {
             cfg.remote_url = remote.clone();
             cfg.sync_interval_secs = interval;
             cfg.auto_sync = input.auto_sync;
+            cfg.auto_update = input.auto_update;
             cfg.start_minimized = input.start_minimized;
             cfg.show_bubble_on_start = input.show_bubble_on_start;
             if remote_changed {
@@ -579,4 +584,8 @@ impl SyncEngine {
 enum SyncError {
     AuthRequired(String),
     Transient(String),
+}
+
+fn default_true() -> bool {
+    true
 }
