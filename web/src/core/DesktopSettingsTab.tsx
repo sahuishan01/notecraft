@@ -1,9 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  checkDesktopUpdates,
   getDesktopSettings,
+  getDesktopUpdateStatus,
+  installDesktopUpdate,
   toggleDesktopBubble,
   updateDesktopSettings,
   type DesktopSettings,
+  type DesktopUpdateStatus,
 } from './desktopBridge';
 
 interface DesktopSettingsTabProps {
@@ -20,12 +24,15 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
   const [showBubbleOnStart, setShowBubbleOnStart] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       try {
-        const s = await getDesktopSettings();
+        const [s, u] = await Promise.all([getDesktopSettings(), getDesktopUpdateStatus()]);
         if (!cancelled && s) {
           setSettings(s);
           setLocalPort(String(s.local_port));
@@ -35,6 +42,9 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           setStartMinimized(s.start_minimized);
           setShowBubbleOnStart(s.show_bubble_on_start);
         }
+        if (!cancelled && u) {
+          setUpdateStatus(u);
+        }
       } catch (err) {
         if (!cancelled) setError((err as Error).message);
       }
@@ -43,6 +53,33 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
       cancelled = true;
     };
   }, []);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setError(null);
+    try {
+      const u = await checkDesktopUpdates();
+      if (u) setUpdateStatus(u);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setInstallingUpdate(true);
+    setError(null);
+    try {
+      const u = await installDesktopUpdate();
+      if (u) setUpdateStatus(u);
+      onNotify('Update downloaded and installer launched.', 'success');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setInstallingUpdate(false);
+    }
+  };
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -110,6 +147,45 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           </div>
         </div>
       )}
+
+      <div className="nc-sync-card">
+        <div className="nc-sync-row" style={{ flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '13px' }}>
+              App Updates {updateStatus ? `(v${updateStatus.current_version})` : ''}
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--nc-text-muted)' }}>
+              {updateStatus?.update_available
+                ? `Version v${updateStatus.latest_version} is available.`
+                : updateStatus?.state === 'up_to_date'
+                  ? 'You are on the latest release.'
+                  : updateStatus?.state === 'error'
+                    ? updateStatus.error || 'Update check failed.'
+                    : 'Checks GitHub Releases automatically.'}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button
+              type="button"
+              className="nc-btn"
+              disabled={checkingUpdate || installingUpdate}
+              onClick={() => void handleCheckUpdate()}
+            >
+              {checkingUpdate ? 'Checking…' : 'Check for Updates'}
+            </button>
+            {updateStatus?.update_available && (
+              <button
+                type="button"
+                className="nc-btn nc-btn-primary"
+                disabled={installingUpdate}
+                onClick={() => void handleInstallUpdate()}
+              >
+                {installingUpdate ? 'Downloading…' : `Install v${updateStatus.latest_version}`}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
 
       <div className="nc-sync-card">
         <div className="nc-sync-row">

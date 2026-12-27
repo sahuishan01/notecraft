@@ -31,6 +31,18 @@ export interface UpdateDesktopSettingsInput {
   show_bubble_on_start: boolean;
 }
 
+export interface DesktopUpdateStatus {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string | null;
+  download_url: string | null;
+  asset_name: string | null;
+  release_notes: string | null;
+  state: 'idle' | 'checking' | 'up_to_date' | 'available' | 'downloading' | 'ready' | 'error';
+  error: string | null;
+}
+
 interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
@@ -100,4 +112,16 @@ export async function popOutDesktopNote(itemId: string, title?: string): Promise
 
 export async function toggleDesktopBubble(): Promise<boolean | null> {
   return invokeDesktop<boolean>('toggle_floating_bubble');
+}
+
+export async function getDesktopUpdateStatus(): Promise<DesktopUpdateStatus | null> {
+  return invokeDesktop<DesktopUpdateStatus>('get_update_status');
+}
+
+export async function checkDesktopUpdates(): Promise<DesktopUpdateStatus | null> {
+  return invokeDesktop<DesktopUpdateStatus>('check_desktop_updates');
+}
+
+export async function installDesktopUpdate(): Promise<DesktopUpdateStatus | null> {
+  return invokeDesktop<DesktopUpdateStatus>('install_desktop_update');
 }

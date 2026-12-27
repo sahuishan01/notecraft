@@ -1,5 +1,6 @@
 mod config;
 mod sync;
+mod updater;
 
 use axum::http::{HeaderValue, Method};
 use notecraft_server::build_router_with_attachments;
@@ -7,6 +8,7 @@ use notecraft_server::db::init_pool;
 use std::path::PathBuf;
 use std::sync::Arc;
 use sync::{DesktopSettings, DesktopSyncStatus, SyncEngine, UpdateDesktopSettingsInput};
+use updater::{DesktopUpdateStatus, DesktopUpdater};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -15,6 +17,7 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 struct DesktopState {
     sync: Arc<SyncEngine>,
+    updater: Arc<DesktopUpdater>,
     active_local_port: u16,
     local_api_url: String,
     _runtime: Arc<tokio::runtime::Runtime>,
@@ -61,6 +64,26 @@ async fn remote_login(
 #[tauri::command]
 async fn remote_logout(state: State<'_, DesktopState>) -> Result<DesktopSyncStatus, String> {
     state.sync.logout_remote().await
+}
+
+#[tauri::command]
+async fn get_update_status(state: State<'_, DesktopState>) -> Result<DesktopUpdateStatus, String> {
+    Ok(state.updater.get_status().await)
+}
+
+#[tauri::command]
+async fn check_desktop_updates(
+    state: State<'_, DesktopState>,
+) -> Result<DesktopUpdateStatus, String> {
+    Ok(state.updater.check_for_updates().await)
+}
+
+#[tauri::command]
+async fn install_desktop_update(
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<DesktopUpdateStatus, String> {
+    state.updater.install_update(&app).await
 }
 
 #[tauri::command]
@@ -229,8 +252,19 @@ pub fn run() {
                 }
             });
 
+            let updater = Arc::new(DesktopUpdater::new());
+            let bg_updater = updater.clone();
+            runtime.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                loop {
+                    bg_updater.check_for_updates().await;
+                    tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                }
+            });
+
             app.manage(DesktopState {
                 sync: sync_engine.clone(),
+                updater: updater.clone(),
                 active_local_port: local_port,
                 local_api_url: local_api_url.clone(),
                 _runtime: runtime.clone(),
@@ -259,6 +293,13 @@ pub fn run() {
                 None::<&str>,
             )?;
             let sync_item = MenuItem::with_id(app, "sync", "Sync Now", true, None::<&str>)?;
+            let update_item = MenuItem::with_id(
+                app,
+                "check_updates",
+                "Check for Updates",
+                true,
+                None::<&str>,
+            )?;
             let api_item = MenuItem::with_id(
                 app,
                 "api_info",
@@ -269,10 +310,18 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&show_item, &bubble_item, &sync_item, &api_item, &quit_item],
+                &[
+                    &show_item,
+                    &bubble_item,
+                    &sync_item,
+                    &update_item,
+                    &api_item,
+                    &quit_item,
+                ],
             )?;
 
             let tray_sync = sync_engine.clone();
+            let tray_updater = updater.clone();
             let rt_handle = runtime.handle().clone();
             let _tray = TrayIconBuilder::new()
                 .menu(&menu)
@@ -294,6 +343,19 @@ pub fn run() {
                         let s = tray_sync.clone();
                         rt_handle.spawn(async move {
                             s.sync_now().await;
+                        });
+                    }
+                    "check_updates" => {
+                        let u = tray_updater.clone();
+                        let app_handle = app.clone();
+                        rt_handle.spawn(async move {
+                            let st = u.check_for_updates().await;
+                            if st.update_available {
+                                if let Some(win) = app_handle.get_webview_window("main") {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                            }
                         });
                     }
                     "quit" => {
@@ -335,7 +397,10 @@ pub fn run() {
             remote_login,
             remote_logout,
             pop_out_note,
-            toggle_floating_bubble
+            toggle_floating_bubble,
+            get_update_status,
+            check_desktop_updates,
+            install_desktop_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoteCraft desktop application");

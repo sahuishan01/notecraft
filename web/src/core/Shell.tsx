@@ -4,10 +4,12 @@ import { api, formatBytes, type AuthUser, type WorkspaceLockStatus } from './api
 import { getAndroidBridge } from './androidBridge';
 import {
   getDesktopSyncStatus,
+  getDesktopUpdateStatus,
   isTauriDesktop,
   popOutDesktopNote,
   toggleDesktopBubble,
   type DesktopSyncStatus,
+  type DesktopUpdateStatus,
 } from './desktopBridge';
 import { DesktopSyncModal } from './DesktopSyncModal';
 import { AuthGate } from './AuthGate';
@@ -113,6 +115,7 @@ function AuthenticatedShell() {
   const [loading, setLoading] = useState(true);
   const [openedNoteIds, setOpenedNoteIds] = useState<string[]>([]);
   const [desktopSync, setDesktopSync] = useState<DesktopSyncStatus | null>(null);
+  const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdateStatus | null>(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
   const leftDrawerRef = useRef<HTMLElement | null>(null);
@@ -142,8 +145,12 @@ function AuthenticatedShell() {
     }
     const refresh = async () => {
       try {
-        const next = await getDesktopSyncStatus();
+        const [next, upd] = await Promise.all([
+          getDesktopSyncStatus(),
+          getDesktopUpdateStatus(),
+        ]);
         if (!cancelled && next) setDesktopSync(next);
+        if (!cancelled && upd) setDesktopUpdate(upd);
       } catch {
         // ignore transient IPC errors
       }
@@ -1530,6 +1537,18 @@ function AuthenticatedShell() {
           </div>
 
           <div className="nc-topbar-right">
+            {desktopUpdate?.update_available && desktopUpdate.latest_version && (
+              <button
+                type="button"
+                className="nc-sync-pill"
+                style={{ borderColor: 'var(--nc-accent)', color: 'var(--nc-accent)' }}
+                aria-label="Update available"
+                onClick={() => setSettingsTab('desktop')}
+              >
+                Update v{desktopUpdate.latest_version}
+              </button>
+            )}
+
             {desktopSync && (
               <button
                 type="button"
