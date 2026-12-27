@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 struct DesktopState {
     sync: Arc<SyncEngine>,
     active_local_port: u16,
+    _runtime: Arc<tokio::runtime::Runtime>,
 }
 
 #[tauri::command]
@@ -72,10 +73,12 @@ fn resolve_frontend_dist(app: &tauri::AppHandle) -> Option<String> {
 }
 
 pub fn run() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build tokio runtime");
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build tokio runtime"),
+    );
 
     tauri::Builder::default()
         .setup(move |app| {
@@ -139,6 +142,7 @@ pub fn run() {
             app.manage(DesktopState {
                 sync: sync_engine.clone(),
                 active_local_port: local_port,
+                _runtime: runtime.clone(),
             });
 
             // Point the main window at the embedded loopback HTTP server
