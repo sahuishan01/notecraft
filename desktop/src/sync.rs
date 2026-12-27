@@ -19,6 +19,27 @@ pub struct DesktopSyncStatus {
     pub pending_changes: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopSettings {
+    pub local_port: u16,
+    pub active_local_port: u16,
+    pub remote_url: String,
+    pub sync_interval_secs: u64,
+    pub auto_sync: bool,
+    pub start_minimized: bool,
+    pub db_path: String,
+    pub restart_required: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateDesktopSettingsInput {
+    pub local_port: u16,
+    pub remote_url: String,
+    pub sync_interval_secs: u64,
+    pub auto_sync: bool,
+    pub start_minimized: bool,
+}
+
 #[derive(Clone)]
 pub struct SyncEngine {
     pub pool: SqlitePool,
@@ -112,6 +133,63 @@ impl SyncEngine {
 
     pub async fn get_status(&self) -> DesktopSyncStatus {
         self.status.read().await.clone()
+    }
+
+    pub async fn get_settings(&self, active_local_port: u16) -> DesktopSettings {
+        let cfg = self.config.read().await.clone();
+        let st = self.status.read().await.clone();
+        DesktopSettings {
+            local_port: cfg.local_port,
+            active_local_port,
+            remote_url: cfg.remote_url,
+            sync_interval_secs: cfg.sync_interval_secs,
+            auto_sync: cfg.auto_sync,
+            start_minimized: cfg.start_minimized,
+            db_path: st.db_path,
+            restart_required: cfg.local_port != active_local_port,
+        }
+    }
+
+    pub async fn update_settings(
+        &self,
+        active_local_port: u16,
+        input: UpdateDesktopSettingsInput,
+    ) -> Result<DesktopSettings, String> {
+        if input.local_port != 0 && input.local_port < 1024 {
+            return Err("Local port must be 0 (auto) or between 1024 and 65535.".to_string());
+        }
+        let remote = input.remote_url.trim().trim_end_matches('/').to_string();
+        if !remote.starts_with("http://") && !remote.starts_with("https://") {
+            return Err("Remote URL must start with http:// or https://".to_string());
+        }
+        let interval = input.sync_interval_secs.clamp(5, 3600);
+
+        {
+            let mut cfg = self.config.write().await;
+            let remote_changed = cfg.remote_url != remote;
+            cfg.local_port = input.local_port;
+            cfg.remote_url = remote.clone();
+            cfg.sync_interval_secs = interval;
+            cfg.auto_sync = input.auto_sync;
+            cfg.start_minimized = input.start_minimized;
+            if remote_changed {
+                cfg.remote_session_cookie = None;
+                cfg.remote_username = None;
+            }
+            cfg.save(&self.config_path)?;
+        }
+
+        {
+            let mut st = self.status.write().await;
+            if st.remote_url != remote {
+                st.remote_url = remote;
+                st.remote_authenticated = false;
+                st.remote_username = None;
+                st.state = "auth_required".to_string();
+            }
+        }
+
+        Ok(self.get_settings(active_local_port).await)
     }
 
     pub async fn login_remote(

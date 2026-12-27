@@ -5,7 +5,7 @@ use notecraft_server::build_router_with_attachments;
 use notecraft_server::db::init_pool;
 use std::path::PathBuf;
 use std::sync::Arc;
-use sync::{DesktopSyncStatus, SyncEngine};
+use sync::{DesktopSettings, DesktopSyncStatus, SyncEngine, UpdateDesktopSettingsInput};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WebviewUrl, WindowEvent};
@@ -13,6 +13,7 @@ use tokio::net::TcpListener;
 
 struct DesktopState {
     sync: Arc<SyncEngine>,
+    active_local_port: u16,
 }
 
 #[tauri::command]
@@ -23,6 +24,19 @@ async fn get_sync_status(state: State<'_, DesktopState>) -> Result<DesktopSyncSt
 #[tauri::command]
 async fn sync_now(state: State<'_, DesktopState>) -> Result<DesktopSyncStatus, String> {
     Ok(state.sync.sync_now().await)
+}
+
+#[tauri::command]
+async fn get_desktop_settings(state: State<'_, DesktopState>) -> Result<DesktopSettings, String> {
+    Ok(state.sync.get_settings(state.active_local_port).await)
+}
+
+#[tauri::command]
+async fn update_desktop_settings(
+    state: State<'_, DesktopState>,
+    input: UpdateDesktopSettingsInput,
+) -> Result<DesktopSettings, String> {
+    state.sync.update_settings(state.active_local_port, input).await
 }
 
 #[tauri::command]
@@ -107,19 +121,24 @@ pub fn run() {
                 local_api_url.clone(),
             ));
 
-            // Background periodic sync every 30s
+            // Background periodic sync respecting auto_sync & sync_interval_secs
             let bg_sync = sync_engine.clone();
             runtime.spawn(async move {
-                bg_sync.sync_now().await;
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
                 loop {
-                    interval.tick().await;
-                    bg_sync.sync_now().await;
+                    let (auto_sync, interval_secs) = {
+                        let c = bg_sync.config.read().await;
+                        (c.auto_sync, c.sync_interval_secs.clamp(5, 3600))
+                    };
+                    if auto_sync {
+                        bg_sync.sync_now().await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(interval_secs)).await;
                 }
             });
 
             app.manage(DesktopState {
                 sync: sync_engine.clone(),
+                active_local_port: local_port,
             });
 
             // Point the main window at the embedded loopback HTTP server
@@ -128,6 +147,9 @@ pub fn run() {
                     let _ = win.navigate(url);
                 }
                 let _ = WebviewUrl::External(local_api_url.parse().unwrap());
+                if cfg.start_minimized {
+                    let _ = win.hide();
+                }
             }
 
             // System Tray
@@ -192,6 +214,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_sync_status,
             sync_now,
+            get_desktop_settings,
+            update_desktop_settings,
             remote_login,
             remote_logout
         ])

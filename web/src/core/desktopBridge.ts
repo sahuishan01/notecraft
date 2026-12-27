@@ -10,6 +10,25 @@ export interface DesktopSyncStatus {
   pending_changes: number;
 }
 
+export interface DesktopSettings {
+  local_port: number;
+  active_local_port: number;
+  remote_url: string;
+  sync_interval_secs: number;
+  auto_sync: boolean;
+  start_minimized: boolean;
+  db_path: string;
+  restart_required: boolean;
+}
+
+export interface UpdateDesktopSettingsInput {
+  local_port: number;
+  remote_url: string;
+  sync_interval_secs: number;
+  auto_sync: boolean;
+  start_minimized: boolean;
+}
+
 interface TauriInternals {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
@@ -51,4 +70,14 @@ export async function loginDesktopRemote(
 
 export async function logoutDesktopRemote(): Promise<DesktopSyncStatus | null> {
   return invokeDesktop<DesktopSyncStatus>('remote_logout');
+}
+
+export async function getDesktopSettings(): Promise<DesktopSettings | null> {
+  return invokeDesktop<DesktopSettings>('get_desktop_settings');
+}
+
+export async function updateDesktopSettings(
+  input: UpdateDesktopSettingsInput,
+): Promise<DesktopSettings | null> {
+  return invokeDesktop<DesktopSettings>('update_desktop_settings', { input });
 }

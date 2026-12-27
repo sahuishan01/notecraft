@@ -3,11 +3,15 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DesktopConfig {
     pub remote_url: String,
     pub remote_username: Option<String>,
     pub remote_session_cookie: Option<String>,
     pub local_port: u16,
+    pub sync_interval_secs: u64,
+    pub auto_sync: bool,
+    pub start_minimized: bool,
     pub last_synced_at: Option<i64>,
 }
 
@@ -18,6 +22,9 @@ impl Default for DesktopConfig {
             remote_username: None,
             remote_session_cookie: None,
             local_port: 18150,
+            sync_interval_secs: 30,
+            auto_sync: true,
+            start_minimized: false,
             last_synced_at: None,
         }
     }

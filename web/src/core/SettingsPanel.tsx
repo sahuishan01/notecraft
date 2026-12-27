@@ -2,13 +2,15 @@ import { useState, type FormEvent } from 'react';
 import { AdminSettingsContent } from './AdminPanel';
 import { getAndroidBridge } from './androidBridge';
 import { api, formatBytes, type AuthUser } from './api';
+import { isTauriDesktop } from './desktopBridge';
+import { DesktopSettingsTab } from './DesktopSettingsTab';
 import { Icon } from './icons';
 import { McpTokensSettings } from './McpTokensSettings';
 import { PluginSettingsContent } from './PluginSettings';
 import type { PluginHost } from './pluginHost';
 import type { EditorFont, FontScale, LineWidth, ThemeMode, WorkspacePreferences } from './theme';
 
-export type SettingsTab = 'general' | 'plugins' | 'mcp' | 'admin';
+export type SettingsTab = 'general' | 'plugins' | 'mcp' | 'desktop' | 'admin';
 
 interface SettingsPanelProps {
   user: AuthUser;
@@ -137,6 +139,18 @@ export function SettingsPanel({
             <Icon name="lock" size={14} />
             <span>MCP &amp; API</span>
           </button>
+          {isTauriDesktop() && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'desktop'}
+              className={`nc-btn ${tab === 'desktop' ? 'nc-btn-primary' : ''}`}
+              onClick={() => setTab('desktop')}
+            >
+              <Icon name="settings" size={14} />
+              <span>Desktop</span>
+            </button>
+          )}
           {user.role === 'admin' && (
             <button
               type="button"
@@ -395,6 +409,8 @@ export function SettingsPanel({
         {tab === 'plugins' && <PluginSettingsContent host={host} />}
 
         {tab === 'mcp' && <McpTokensSettings onNotify={onNotify} />}
+
+        {tab === 'desktop' && isTauriDesktop() && <DesktopSettingsTab onNotify={onNotify} />}
 
         {tab === 'admin' && user.role === 'admin' && (
           <AdminSettingsContent
