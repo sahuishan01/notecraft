@@ -425,8 +425,13 @@ impl SyncEngine {
         }
 
         let mut remote_seen = HashMap::with_capacity(remote_items.len());
-        for item in remote_items {
+        let mut pending_parents: Vec<(String, Option<String>)> = Vec::new();
+        for item in &remote_items {
             remote_seen.insert(item.id.clone(), item.updated_at);
+        }
+
+        // Pass 1: upsert all items with parent_id = NULL first so parent rows exist before FK assignment
+        for item in &remote_items {
             let local_updated = local_by_id.get(&item.id).map(|v| v.0);
             if local_updated.is_none_or(|lu| item.updated_at >= lu) {
                 let props = serde_json::to_string(&item.properties).unwrap_or_else(|_| "{}".to_string());
@@ -434,11 +439,10 @@ impl SyncEngine {
                 sqlx::query(
                     r#"
                     INSERT INTO items (id, type, title, parent_id, properties_json, content_json, search_text, sort_order, is_archived, created_at, updated_at, owner_id)
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                     ON CONFLICT(id) DO UPDATE SET
                         type = excluded.type,
                         title = excluded.title,
-                        parent_id = excluded.parent_id,
                         properties_json = excluded.properties_json,
                         content_json = excluded.content_json,
                         search_text = excluded.search_text,
@@ -450,7 +454,6 @@ impl SyncEngine {
                 .bind(&item.id)
                 .bind(&item.item_type)
                 .bind(&item.title)
-                .bind(&item.parent_id)
                 .bind(&props)
                 .bind(&content)
                 .bind(&item.search_text)
@@ -462,6 +465,13 @@ impl SyncEngine {
                 .execute(&self.pool)
                 .await
                 .map_err(|e| SyncError::Transient(format!("SQLite upsert failed: {e}")))?;
+
+                let safe_parent = item
+                    .parent_id
+                    .as_ref()
+                    .filter(|pid| remote_seen.contains_key(*pid) || local_by_id.contains_key(*pid))
+                    .cloned();
+                pending_parents.push((item.id.clone(), safe_parent));
 
                 let _ = sqlx::query("DELETE FROM items_fts WHERE item_id = ?1")
                     .bind(&item.id)
@@ -493,6 +503,16 @@ impl SyncEngine {
                     .send()
                     .await;
             }
+        }
+
+        // Pass 2: assign parent_id now that all parent rows exist
+        for (id, parent_id) in pending_parents {
+            sqlx::query("UPDATE items SET parent_id = ?1 WHERE id = ?2")
+                .bind(&parent_id)
+                .bind(&id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| SyncError::Transient(format!("SQLite parent update failed: {e}")))?;
         }
 
         // Push local-only items created offline to remote

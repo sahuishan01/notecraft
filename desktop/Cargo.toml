@@ -1,6 +1,6 @@
 [package]
 name = "notecraft-desktop"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 description = "Cross-platform Tauri v2 NoteCraft Second Brain desktop app with local SQLite, loopback HTTP API, and remote server sync"
 license = "MIT"
