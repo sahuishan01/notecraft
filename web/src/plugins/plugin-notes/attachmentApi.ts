@@ -61,6 +61,10 @@ export async function uploadAttachmentFile(
   const tauriInvoke = (window as { __TAURI_INTERNALS__?: { invoke?: <T>(c: string) => Promise<T> } })
     .__TAURI_INTERNALS__?.invoke;
   const base = tauriInvoke ? ((await tauriInvoke<string>('get_local_api_url').catch(() => '')) || '') : '';
+  const desktopToken = tauriInvoke ? localStorage.getItem('notecraft-desktop-session-token') : null;
+  if (desktopToken) {
+    headers['Authorization'] = `Bearer ${desktopToken}`;
+  }
   const res = await fetch(`${base}/api/v1/attachments`, {
     method: 'POST',
     credentials: base ? 'include' : 'same-origin',

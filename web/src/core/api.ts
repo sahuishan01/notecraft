@@ -112,20 +112,49 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+const DESKTOP_TOKEN_KEY = 'notecraft-desktop-session-token';
+
+function getDesktopToken(): string | null {
+  if (!isTauriDesktop()) return null;
+  try {
+    return localStorage.getItem(DESKTOP_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function setDesktopToken(token: string | null): void {
+  if (!isTauriDesktop()) return;
+  try {
+    if (token) {
+      localStorage.setItem(DESKTOP_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(DESKTOP_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const base = isTauriDesktop() ? ((await getLocalApiUrl()) ?? '') : '';
+  const isDesktop = isTauriDesktop();
+  const base = isDesktop ? ((await getLocalApiUrl()) ?? '') : '';
   const targetUrl = base && url.startsWith('/') ? `${base}${url}` : url;
+  const desktopToken = isDesktop ? getDesktopToken() : null;
   const res = await fetch(targetUrl, {
     credentials: base ? 'include' : 'same-origin',
+    ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...(isDesktop ? { 'X-Client-Mode': 'desktop' } : {}),
+      ...(desktopToken ? { Authorization: `Bearer ${desktopToken}` } : {}),
       ...(init?.headers ?? {}),
     },
-    ...init,
   });
 
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/v1/auth/') && !url.startsWith('/api/v1/public/')) {
+      setDesktopToken(null);
       window.dispatchEvent(new CustomEvent('notecraft:unauthorized'));
     }
     let message = `HTTP ${res.status}`;
@@ -152,20 +181,28 @@ export const api = {
     me(): Promise<AuthMeResponse> {
       return request<AuthMeResponse>('/api/v1/auth/me');
     },
-    register(username: string, password: string): Promise<AuthUser> {
-      return request<AuthUser>('/api/v1/auth/register', {
+    async register(username: string, password: string): Promise<AuthUser> {
+      const res = await request<AuthUser & { token?: string }>('/api/v1/auth/register', {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
+      if (res.token) setDesktopToken(res.token);
+      return res;
     },
-    login(username: string, password: string): Promise<AuthUser> {
-      return request<AuthUser>('/api/v1/auth/login', {
+    async login(username: string, password: string): Promise<AuthUser> {
+      const res = await request<AuthUser & { token?: string }>('/api/v1/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
+      if (res.token) setDesktopToken(res.token);
+      return res;
     },
-    logout(): Promise<void> {
-      return request<void>('/api/v1/auth/logout', { method: 'POST' });
+    async logout(): Promise<void> {
+      try {
+        await request<void>('/api/v1/auth/logout', { method: 'POST' });
+      } finally {
+        setDesktopToken(null);
+      }
     },
     changePassword(current_password: string, new_password: string): Promise<void> {
       return request<void>('/api/v1/auth/password', {

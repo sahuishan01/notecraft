@@ -256,6 +256,7 @@ pub fn run() {
                     CONTENT_TYPE,
                     ACCEPT,
                     COOKIE,
+                    HeaderName::from_static("x-client-mode"),
                     HeaderName::from_static("x-file-name"),
                     HeaderName::from_static("x-item-id"),
                 ])
