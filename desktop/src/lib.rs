@@ -1,6 +1,7 @@
 mod config;
 mod sync;
 
+use axum::http::{HeaderValue, Method};
 use notecraft_server::build_router_with_attachments;
 use notecraft_server::db::init_pool;
 use std::path::PathBuf;
@@ -8,13 +9,20 @@ use std::sync::Arc;
 use sync::{DesktopSettings, DesktopSyncStatus, SyncEngine, UpdateDesktopSettingsInput};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, State, WebviewUrl, WindowEvent};
+use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::net::TcpListener;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 struct DesktopState {
     sync: Arc<SyncEngine>,
     active_local_port: u16,
+    local_api_url: String,
     _runtime: Arc<tokio::runtime::Runtime>,
+}
+
+#[tauri::command]
+async fn get_local_api_url(state: State<'_, DesktopState>) -> Result<String, String> {
+    Ok(state.local_api_url.clone())
 }
 
 #[tauri::command]
@@ -53,6 +61,67 @@ async fn remote_login(
 #[tauri::command]
 async fn remote_logout(state: State<'_, DesktopState>) -> Result<DesktopSyncStatus, String> {
     state.sync.logout_remote().await
+}
+
+#[tauri::command]
+async fn pop_out_note(
+    app: tauri::AppHandle,
+    item_id: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    let safe_id: String = item_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(36)
+        .collect();
+    let label = format!("note-{safe_id}");
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let window_title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("NoteCraft Sticky Note")
+        .to_string();
+    let url = WebviewUrl::App(format!("index.html?popout={safe_id}").into());
+    WebviewWindowBuilder::new(&app, label, url)
+        .title(window_title)
+        .inner_size(440.0, 560.0)
+        .min_inner_size(320.0, 360.0)
+        .always_on_top(true)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("failed to open floating note: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_floating_bubble(app: tauri::AppHandle) -> Result<bool, String> {
+    if let Some(existing) = app.get_webview_window("bubble") {
+        let visible = existing.is_visible().unwrap_or(false);
+        if visible {
+            let _ = existing.hide();
+            return Ok(false);
+        }
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(true);
+    }
+
+    let url = WebviewUrl::App("index.html?bubble=1".into());
+    WebviewWindowBuilder::new(&app, "bubble", url)
+        .title("NoteCraft Bubble")
+        .inner_size(360.0, 480.0)
+        .min_inner_size(280.0, 320.0)
+        .always_on_top(true)
+        .decorations(false)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("failed to open floating bubble: {e}"))?;
+    Ok(true)
 }
 
 fn resolve_frontend_dist(app: &tauri::AppHandle) -> Option<String> {
@@ -98,11 +167,32 @@ pub fn run() {
             let pool = runtime.block_on(init_pool(&db_url))?;
 
             let static_dir = resolve_frontend_dist(app.handle());
+            let cors = CorsLayer::new()
+                .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
+                    let s = origin.to_str().unwrap_or("");
+                    s.starts_with("http://tauri.localhost")
+                        || s.starts_with("https://tauri.localhost")
+                        || s.starts_with("tauri://")
+                        || s.starts_with("http://127.0.0.1")
+                        || s.starts_with("http://localhost")
+                }))
+                .allow_methods([
+                    Method::GET,
+                    Method::POST,
+                    Method::PUT,
+                    Method::PATCH,
+                    Method::DELETE,
+                    Method::OPTIONS,
+                ])
+                .allow_headers(Any)
+                .allow_credentials(true);
+
             let router = build_router_with_attachments(
                 pool.clone(),
                 static_dir.as_deref(),
                 attachments_dir,
-            );
+            )
+            .layer(cors);
 
             let listener = runtime.block_on(async {
                 match TcpListener::bind(("127.0.0.1", cfg.local_port)).await {
@@ -142,22 +232,32 @@ pub fn run() {
             app.manage(DesktopState {
                 sync: sync_engine.clone(),
                 active_local_port: local_port,
+                local_api_url: local_api_url.clone(),
                 _runtime: runtime.clone(),
             });
 
-            // Point the main window at the embedded loopback HTTP server
             if let Some(win) = app.get_webview_window("main") {
-                if let Ok(url) = local_api_url.parse::<tauri::Url>() {
-                    let _ = win.navigate(url);
-                }
-                let _ = WebviewUrl::External(local_api_url.parse().unwrap());
                 if cfg.start_minimized {
                     let _ = win.hide();
                 }
             }
 
+            if cfg.show_bubble_on_start {
+                let app_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = toggle_floating_bubble(app_handle).await;
+                });
+            }
+
             // System Tray
             let show_item = MenuItem::with_id(app, "show", "Open NoteCraft", true, None::<&str>)?;
+            let bubble_item = MenuItem::with_id(
+                app,
+                "bubble",
+                "Toggle Floating Bubble",
+                true,
+                None::<&str>,
+            )?;
             let sync_item = MenuItem::with_id(app, "sync", "Sync Now", true, None::<&str>)?;
             let api_item = MenuItem::with_id(
                 app,
@@ -167,7 +267,10 @@ pub fn run() {
                 None::<&str>,
             )?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &sync_item, &api_item, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_item, &bubble_item, &sync_item, &api_item, &quit_item],
+            )?;
 
             let tray_sync = sync_engine.clone();
             let rt_handle = runtime.handle().clone();
@@ -180,6 +283,12 @@ pub fn run() {
                             let _ = win.show();
                             let _ = win.set_focus();
                         }
+                    }
+                    "bubble" => {
+                        let app_handle = app.clone();
+                        rt_handle.spawn(async move {
+                            let _ = toggle_floating_bubble(app_handle).await;
+                        });
                     }
                     "sync" => {
                         let s = tray_sync.clone();
@@ -211,17 +320,22 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
+                if window.label() == "main" || window.label() == "bubble" {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_local_api_url,
             get_sync_status,
             sync_now,
             get_desktop_settings,
             update_desktop_settings,
             remote_login,
-            remote_logout
+            remote_logout,
+            pop_out_note,
+            toggle_floating_bubble
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoteCraft desktop application");

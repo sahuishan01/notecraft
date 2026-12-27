@@ -27,6 +27,7 @@ pub struct DesktopSettings {
     pub sync_interval_secs: u64,
     pub auto_sync: bool,
     pub start_minimized: bool,
+    pub show_bubble_on_start: bool,
     pub db_path: String,
     pub restart_required: bool,
 }
@@ -38,6 +39,8 @@ pub struct UpdateDesktopSettingsInput {
     pub sync_interval_secs: u64,
     pub auto_sync: bool,
     pub start_minimized: bool,
+    #[serde(default)]
+    pub show_bubble_on_start: bool,
 }
 
 #[derive(Clone)]
@@ -145,6 +148,7 @@ impl SyncEngine {
             sync_interval_secs: cfg.sync_interval_secs,
             auto_sync: cfg.auto_sync,
             start_minimized: cfg.start_minimized,
+            show_bubble_on_start: cfg.show_bubble_on_start,
             db_path: st.db_path,
             restart_required: cfg.local_port != active_local_port,
         }
@@ -172,6 +176,7 @@ impl SyncEngine {
             cfg.sync_interval_secs = interval;
             cfg.auto_sync = input.auto_sync;
             cfg.start_minimized = input.start_minimized;
+            cfg.show_bubble_on_start = input.show_bubble_on_start;
             if remote_changed {
                 cfg.remote_session_cookie = None;
                 cfg.remote_username = None;

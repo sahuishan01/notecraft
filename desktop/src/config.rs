@@ -12,6 +12,7 @@ pub struct DesktopConfig {
     pub sync_interval_secs: u64,
     pub auto_sync: bool,
     pub start_minimized: bool,
+    pub show_bubble_on_start: bool,
     pub last_synced_at: Option<i64>,
 }
 
@@ -25,6 +26,7 @@ impl Default for DesktopConfig {
             sync_interval_secs: 30,
             auto_sync: true,
             start_minimized: false,
+            show_bubble_on_start: false,
             last_synced_at: None,
         }
     }

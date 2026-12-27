@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   getDesktopSettings,
+  toggleDesktopBubble,
   updateDesktopSettings,
   type DesktopSettings,
 } from './desktopBridge';
@@ -16,6 +17,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
   const [syncInterval, setSyncInterval] = useState('30');
   const [autoSync, setAutoSync] = useState(true);
   const [startMinimized, setStartMinimized] = useState(false);
+  const [showBubbleOnStart, setShowBubbleOnStart] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,6 +33,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           setSyncInterval(String(s.sync_interval_secs));
           setAutoSync(s.auto_sync);
           setStartMinimized(s.start_minimized);
+          setShowBubbleOnStart(s.show_bubble_on_start);
         }
       } catch (err) {
         if (!cancelled) setError((err as Error).message);
@@ -65,6 +68,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
         sync_interval_secs: parsedInterval,
         auto_sync: autoSync,
         start_minimized: startMinimized,
+        show_bubble_on_start: showBubbleOnStart,
       });
       if (next) {
         setSettings(next);
@@ -106,6 +110,24 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           </div>
         </div>
       )}
+
+      <div className="nc-sync-card">
+        <div className="nc-sync-row">
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '13px' }}>Floating &amp; Bubble Popups</div>
+            <div style={{ fontSize: '12px', color: 'var(--nc-text-muted)' }}>
+              Open an always-on-top floating bubble or pop out any note from the topbar.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="nc-btn"
+            onClick={() => void toggleDesktopBubble()}
+          >
+            Toggle Bubble
+          </button>
+        </div>
+      </div>
 
       <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
         <span className="nc-section-label">Local API Port (1024–65535, or 0 for auto)</span>
@@ -161,6 +183,15 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           onChange={(e) => setStartMinimized(e.target.checked)}
         />
         <span style={{ fontSize: '13.5px' }}>Start minimized to system tray</span>
+      </label>
+
+      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+        <input
+          type="checkbox"
+          checked={showBubbleOnStart}
+          onChange={(e) => setShowBubbleOnStart(e.target.checked)}
+        />
+        <span style={{ fontSize: '13.5px' }}>Show floating bubble on startup</span>
       </label>
 
       {settings?.restart_required && (

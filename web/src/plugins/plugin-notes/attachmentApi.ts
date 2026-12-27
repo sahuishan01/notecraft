@@ -58,9 +58,12 @@ export async function uploadAttachmentFile(
     headers['X-Item-Id'] = options.itemId;
   }
 
-  const res = await fetch('/api/v1/attachments', {
+  const tauriInvoke = (window as { __TAURI_INTERNALS__?: { invoke?: <T>(c: string) => Promise<T> } })
+    .__TAURI_INTERNALS__?.invoke;
+  const base = tauriInvoke ? ((await tauriInvoke<string>('get_local_api_url').catch(() => '')) || '') : '';
+  const res = await fetch(`${base}/api/v1/attachments`, {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: base ? 'include' : 'same-origin',
     headers,
     body: file,
   });

@@ -5,6 +5,8 @@ import { getAndroidBridge } from './androidBridge';
 import {
   getDesktopSyncStatus,
   isTauriDesktop,
+  popOutDesktopNote,
+  toggleDesktopBubble,
   type DesktopSyncStatus,
 } from './desktopBridge';
 import { DesktopSyncModal } from './DesktopSyncModal';
@@ -129,6 +131,15 @@ function AuthenticatedShell() {
   useEffect(() => {
     if (!isTauriDesktop()) return;
     let cancelled = false;
+    const params = new URLSearchParams(window.location.search);
+    const popoutId = params.get('popout')?.trim();
+    const isBubble = params.get('bubble') === '1';
+    if (popoutId) {
+      setActiveId(popoutId);
+      setDesktopSidebarHidden(true);
+    } else if (isBubble) {
+      setDesktopSidebarHidden(true);
+    }
     const refresh = async () => {
       try {
         const next = await getDesktopSyncStatus();
@@ -1548,6 +1559,18 @@ function AuthenticatedShell() {
               </button>
             )}
 
+            {isTauriDesktop() && (
+              <button
+                type="button"
+                className="nc-icon-btn"
+                aria-label="Toggle floating bubble"
+                title="Toggle always-on-top floating bubble"
+                onClick={() => void toggleDesktopBubble()}
+              >
+                <Icon name="bubble" size={17} />
+              </button>
+            )}
+
             <button
               type="button"
               className="nc-icon-btn"
@@ -1569,17 +1592,25 @@ function AuthenticatedShell() {
               </button>
             )}
 
-            {activeItem && isUnlockedItem(activeItem) && getAndroidBridge()?.popOutBubble && (
-              <button
-                type="button"
-                className="nc-icon-btn"
-                aria-label="Pop out note as bubble"
-                title="Pop out note as floating bubble"
-                onClick={() => getAndroidBridge()?.popOutBubble?.(activeItem.id)}
-              >
-                <Icon name="bubble" size={17} />
-              </button>
-            )}
+            {activeItem &&
+              isUnlockedItem(activeItem) &&
+              (isTauriDesktop() || getAndroidBridge()?.popOutBubble) && (
+                <button
+                  type="button"
+                  className="nc-icon-btn"
+                  aria-label="Pop out note as bubble"
+                  title="Pop out as always-on-top floating note"
+                  onClick={() => {
+                    if (isTauriDesktop()) {
+                      void popOutDesktopNote(activeItem.id, activeItem.title);
+                    } else {
+                      getAndroidBridge()?.popOutBubble?.(activeItem.id);
+                    }
+                  }}
+                >
+                  <Icon name="bubble" size={17} />
+                </button>
+              )}
 
             {activeItem && (activeItem.access_role ?? 'owner') === 'owner' && (
               <button

@@ -17,6 +17,7 @@ export interface DesktopSettings {
   sync_interval_secs: number;
   auto_sync: boolean;
   start_minimized: boolean;
+  show_bubble_on_start: boolean;
   db_path: string;
   restart_required: boolean;
 }
@@ -27,6 +28,7 @@ export interface UpdateDesktopSettingsInput {
   sync_interval_secs: number;
   auto_sync: boolean;
   start_minimized: boolean;
+  show_bubble_on_start: boolean;
 }
 
 interface TauriInternals {
@@ -39,6 +41,8 @@ declare global {
   }
 }
 
+let cachedLocalApiUrlPromise: Promise<string | null> | null = null;
+
 export function isTauriDesktop(): boolean {
   return typeof window !== 'undefined' && typeof window.__TAURI_INTERNALS__?.invoke === 'function';
 }
@@ -46,6 +50,14 @@ export function isTauriDesktop(): boolean {
 export async function invokeDesktop<T>(cmd: string, args?: Record<string, unknown>): Promise<T | null> {
   if (!isTauriDesktop()) return null;
   return window.__TAURI_INTERNALS__!.invoke<T>(cmd, args);
+}
+
+export function getLocalApiUrl(): Promise<string | null> {
+  if (!isTauriDesktop()) return Promise.resolve(null);
+  if (!cachedLocalApiUrlPromise) {
+    cachedLocalApiUrlPromise = invokeDesktop<string>('get_local_api_url').catch(() => null);
+  }
+  return cachedLocalApiUrlPromise;
 }
 
 export async function getDesktopSyncStatus(): Promise<DesktopSyncStatus | null> {
@@ -80,4 +92,12 @@ export async function updateDesktopSettings(
   input: UpdateDesktopSettingsInput,
 ): Promise<DesktopSettings | null> {
   return invokeDesktop<DesktopSettings>('update_desktop_settings', { input });
+}
+
+export async function popOutDesktopNote(itemId: string, title?: string): Promise<void> {
+  await invokeDesktop<void>('pop_out_note', { itemId, title: title ?? null });
+}
+
+export async function toggleDesktopBubble(): Promise<boolean | null> {
+  return invokeDesktop<boolean>('toggle_floating_bubble');
 }

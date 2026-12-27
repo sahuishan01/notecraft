@@ -4,6 +4,7 @@ import type {
   PluginStateRecord,
   UpdateItemInput,
 } from '../sdk';
+import { getLocalApiUrl, isTauriDesktop } from './desktopBridge';
 
 export interface AuthUser {
   id: string;
@@ -112,8 +113,10 @@ export function formatBytes(bytes: number): string {
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
+  const base = isTauriDesktop() ? ((await getLocalApiUrl()) ?? '') : '';
+  const targetUrl = base && url.startsWith('/') ? `${base}${url}` : url;
+  const res = await fetch(targetUrl, {
+    credentials: base ? 'include' : 'same-origin',
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
