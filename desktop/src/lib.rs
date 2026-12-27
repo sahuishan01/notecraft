@@ -2,7 +2,8 @@ mod config;
 mod sync;
 mod updater;
 
-use axum::http::{HeaderValue, Method};
+use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE};
+use axum::http::{HeaderName, HeaderValue, Method};
 use notecraft_server::build_router_with_attachments;
 use notecraft_server::db::init_pool;
 use std::fs::OpenOptions;
@@ -15,7 +16,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tokio::net::TcpListener;
-use tower_http::cors::{AllowOrigin, Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 struct DesktopState {
     sync: Arc<SyncEngine>,
@@ -250,7 +251,14 @@ pub fn run() {
                     Method::DELETE,
                     Method::OPTIONS,
                 ])
-                .allow_headers(Any)
+                .allow_headers([
+                    AUTHORIZATION,
+                    CONTENT_TYPE,
+                    ACCEPT,
+                    COOKIE,
+                    HeaderName::from_static("x-file-name"),
+                    HeaderName::from_static("x-item-id"),
+                ])
                 .allow_credentials(true);
 
             let router = build_router_with_attachments(
