@@ -1,11 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent, type TouchEvent } from 'react';
+import { useRef, useState, type FormEvent, type TouchEvent } from 'react';
 import { getAndroidBridge } from './androidBridge';
 import { api, type AuthUser } from './api';
-import {
-  getDesktopSettings,
-  isTauriDesktop,
-  loginDesktopRemote,
-} from './desktopBridge';
+import { isTauriDesktop } from './desktopBridge';
 import { DesktopSettingsTab } from './DesktopSettingsTab';
 import { Icon } from './icons';
 import { DrawerDragTracker } from './swipe';
@@ -25,8 +21,6 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
   const [submitting, setSubmitting] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [desktopModalOpen, setDesktopModalOpen] = useState(false);
-  const [remoteUrl, setRemoteUrl] = useState('https://notes.algosculptor.com');
-  const [syncWithRemote, setSyncWithRemote] = useState(true);
   const [desktopNotice, setDesktopNotice] = useState<string | null>(null);
   const dragTrackerRef = useRef<DrawerDragTracker | null>(null);
   const rightDrawerRef = useRef<HTMLElement | null>(null);
@@ -38,21 +32,6 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
 
   const androidBridge = getAndroidBridge();
   const desktopMode = isTauriDesktop();
-
-  useEffect(() => {
-    if (!desktopMode) return;
-    let cancelled = false;
-    void getDesktopSettings()
-      .then((s) => {
-        if (!cancelled && s?.remote_url) {
-          setRemoteUrl(s.remote_url);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [desktopMode, desktopModalOpen]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -69,9 +48,6 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
       const user = needsSetup
         ? await api.auth.register(cleanUser, password)
         : await api.auth.login(cleanUser, password);
-      if (desktopMode && syncWithRemote && remoteUrl.trim()) {
-        void loginDesktopRemote(remoteUrl.trim(), cleanUser, password).catch(() => {});
-      }
       onAuthenticated(user);
     } catch (err) {
       setError((err as Error).message);
@@ -310,25 +286,15 @@ export function AuthGate({ needsSetup, onAuthenticated }: AuthGateProps) {
         )}
 
         {desktopMode && (
-          <>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '12.5px', color: 'var(--nc-text-muted)' }}>
-              <input
-                type="checkbox"
-                checked={syncWithRemote}
-                onChange={(e) => setSyncWithRemote(e.target.checked)}
-              />
-              <span>Also sync with remote server ({remoteUrl})</span>
-            </label>
-            <button
-              type="button"
-              className="nc-btn"
-              style={{ width: '100%' }}
-              onClick={() => setDesktopModalOpen(true)}
-            >
-              <Icon name="settings" size={14} />
-              <span>Server &amp; Desktop Settings</span>
-            </button>
-          </>
+          <button
+            type="button"
+            className="nc-btn"
+            style={{ width: '100%' }}
+            onClick={() => setDesktopModalOpen(true)}
+          >
+            <Icon name="settings" size={14} />
+            <span>Server &amp; Desktop Settings</span>
+          </button>
         )}
       </form>
 

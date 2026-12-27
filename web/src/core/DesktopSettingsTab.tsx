@@ -21,6 +21,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
   const [syncInterval, setSyncInterval] = useState('30');
   const [autoSync, setAutoSync] = useState(true);
   const [autoUpdate, setAutoUpdate] = useState(true);
+  const [appLockEnabled, setAppLockEnabled] = useState(false);
   const [startMinimized, setStartMinimized] = useState(false);
   const [showBubbleOnStart, setShowBubbleOnStart] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -41,6 +42,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           setSyncInterval(String(s.sync_interval_secs));
           setAutoSync(s.auto_sync);
           setAutoUpdate(s.auto_update ?? true);
+          setAppLockEnabled(s.app_lock_enabled ?? false);
           setStartMinimized(s.start_minimized);
           setShowBubbleOnStart(s.show_bubble_on_start);
         }
@@ -107,6 +109,7 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
         sync_interval_secs: parsedInterval,
         auto_sync: autoSync,
         auto_update: autoUpdate,
+        app_lock_enabled: appLockEnabled,
         start_minimized: startMinimized,
         show_bubble_on_start: showBubbleOnStart,
       });
@@ -262,6 +265,15 @@ export function DesktopSettingsTab({ onNotify }: DesktopSettingsTabProps) {
           onChange={(e) => setAutoUpdate(e.target.checked)}
         />
         <span style={{ fontSize: '13.5px' }}>Automatically check and install app updates</span>
+      </label>
+
+      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+        <input
+          type="checkbox"
+          checked={appLockEnabled}
+          onChange={(e) => setAppLockEnabled(e.target.checked)}
+        />
+        <span style={{ fontSize: '13.5px' }}>Require local login on app startup (App Lock)</span>
       </label>
 
       <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>

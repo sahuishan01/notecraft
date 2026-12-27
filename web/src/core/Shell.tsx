@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
 import type { Item, UpdateItemInput } from '../sdk';
-import { api, formatBytes, type AuthUser, type WorkspaceLockStatus } from './api';
+import { api, formatBytes, setDesktopToken, type AuthUser, type WorkspaceLockStatus } from './api';
 import { getAndroidBridge } from './androidBridge';
 import {
+  getDesktopAutoSession,
   getDesktopSyncStatus,
   getDesktopUpdateStatus,
   isTauriDesktop,
@@ -461,7 +462,14 @@ function AuthenticatedShell() {
 
     (async () => {
       try {
-        const me = await api.auth.me();
+        let me = await api.auth.me();
+        if ((!me.authenticated || !me.user) && isTauriDesktop()) {
+          const autoToken = await getDesktopAutoSession();
+          if (autoToken) {
+            setDesktopToken(autoToken);
+            me = await api.auth.me();
+          }
+        }
         setNeedsSetup(me.needs_setup);
         if (me.authenticated && me.user) {
           setUser(me.user);

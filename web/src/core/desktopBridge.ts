@@ -17,6 +17,7 @@ export interface DesktopSettings {
   sync_interval_secs: number;
   auto_sync: boolean;
   auto_update: boolean;
+  app_lock_enabled: boolean;
   start_minimized: boolean;
   show_bubble_on_start: boolean;
   db_path: string;
@@ -29,6 +30,7 @@ export interface UpdateDesktopSettingsInput {
   sync_interval_secs: number;
   auto_sync: boolean;
   auto_update: boolean;
+  app_lock_enabled: boolean;
   start_minimized: boolean;
   show_bubble_on_start: boolean;
 }
@@ -114,6 +116,10 @@ export async function popOutDesktopNote(itemId: string, title?: string): Promise
 
 export async function toggleDesktopBubble(): Promise<boolean | null> {
   return invokeDesktop<boolean>('toggle_floating_bubble');
+}
+
+export async function getDesktopAutoSession(): Promise<string | null> {
+  return invokeDesktop<string | null>('get_or_create_desktop_session');
 }
 
 export async function getDesktopUpdateStatus(): Promise<DesktopUpdateStatus | null> {

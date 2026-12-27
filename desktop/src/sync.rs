@@ -27,6 +27,7 @@ pub struct DesktopSettings {
     pub sync_interval_secs: u64,
     pub auto_sync: bool,
     pub auto_update: bool,
+    pub app_lock_enabled: bool,
     pub start_minimized: bool,
     pub show_bubble_on_start: bool,
     pub db_path: String,
@@ -41,6 +42,8 @@ pub struct UpdateDesktopSettingsInput {
     pub auto_sync: bool,
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    #[serde(default)]
+    pub app_lock_enabled: bool,
     pub start_minimized: bool,
     #[serde(default)]
     pub show_bubble_on_start: bool,
@@ -151,6 +154,7 @@ impl SyncEngine {
             sync_interval_secs: cfg.sync_interval_secs,
             auto_sync: cfg.auto_sync,
             auto_update: cfg.auto_update,
+            app_lock_enabled: cfg.app_lock_enabled,
             start_minimized: cfg.start_minimized,
             show_bubble_on_start: cfg.show_bubble_on_start,
             db_path: st.db_path,
@@ -180,6 +184,7 @@ impl SyncEngine {
             cfg.sync_interval_secs = interval;
             cfg.auto_sync = input.auto_sync;
             cfg.auto_update = input.auto_update;
+            cfg.app_lock_enabled = input.app_lock_enabled;
             cfg.start_minimized = input.start_minimized;
             cfg.show_bubble_on_start = input.show_bubble_on_start;
             if remote_changed {

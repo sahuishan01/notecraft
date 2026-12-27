@@ -123,7 +123,7 @@ function getDesktopToken(): string | null {
   }
 }
 
-function setDesktopToken(token: string | null): void {
+export function setDesktopToken(token: string | null): void {
   if (!isTauriDesktop()) return;
   try {
     if (token) {

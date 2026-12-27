@@ -32,6 +32,60 @@ async fn get_local_api_url(state: State<'_, DesktopState>) -> Result<String, Str
 }
 
 #[tauri::command]
+async fn get_or_create_desktop_session(
+    state: State<'_, DesktopState>,
+) -> Result<Option<String>, String> {
+    let app_lock_enabled = state.sync.config.read().await.app_lock_enabled;
+    if app_lock_enabled {
+        return Ok(None);
+    }
+
+    let pool = &state.sync.pool;
+    let existing_user: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM users ORDER BY created_at ASC LIMIT 1")
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| format!("failed to query local user: {e}"))?;
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let user_id = if let Some((id,)) = existing_user {
+        id
+    } else {
+        let id = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO users (id, username, password_hash, role, is_active, created_at) VALUES (?1, 'local', '', 'admin', 1, ?2)",
+        )
+        .bind(&id)
+        .bind(now_ms)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("failed to create local user: {e}"))?;
+        id
+    };
+
+    let mut raw_bytes = [0_u8; 32];
+    rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut raw_bytes);
+    let raw_token = hex::encode(raw_bytes);
+    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+    sha2::Digest::update(&mut hasher, raw_token.as_bytes());
+    let token_hash = hex::encode(sha2::Digest::finalize(hasher));
+    let expires_at = now_ms + 30_i64 * 24 * 60 * 60 * 1000;
+
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(&token_hash)
+    .bind(&user_id)
+    .bind(expires_at)
+    .bind(now_ms)
+    .execute(pool)
+    .await
+    .map_err(|e| format!("failed to create local session: {e}"))?;
+
+    Ok(Some(raw_token))
+}
+
+#[tauri::command]
 async fn get_sync_status(state: State<'_, DesktopState>) -> Result<DesktopSyncStatus, String> {
     Ok(state.sync.get_status().await)
 }
@@ -453,6 +507,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_local_api_url,
+            get_or_create_desktop_session,
             get_sync_status,
             sync_now,
             get_desktop_settings,
